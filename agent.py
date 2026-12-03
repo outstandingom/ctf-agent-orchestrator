@@ -18,9 +18,16 @@ from dotenv import load_dotenv
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
+if current_dir not in sys.path:
+    sys.path.insert(0, current_dir)
 env_path = os.path.join(current_dir, ".env")
 load_dotenv(env_path)
 load_dotenv()
+
+from browser_session_manager import get_browser_manager
+from local_web_kg import get_web_kg_store
+from tshark_analyzer import get_tshark_analyzer, is_pcap_file
+from mcp_client_bridge import get_mcp_bridge
 
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "deepseek").lower().strip()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
@@ -39,13 +46,14 @@ MCP_API_KEY = os.getenv("MCP_API_KEY", os.getenv("PLAYWRIGHT_MCP_EXTENSION_TOKEN
 PLAYWRIGHT_MCP_EXTENSION_TOKEN = os.getenv("PLAYWRIGHT_MCP_EXTENSION_TOKEN", "").strip()
 
 def get_active_mcp_url() -> str:
-    """Returns local MCP server if active on port 3000, otherwise falls back to Render cloud gateway."""
-    try:
-        r = requests.get("http://127.0.0.1:3000/health", timeout=0.4)
-        if r.status_code == 200:
-            return "http://127.0.0.1:3000"
-    except Exception:
-        pass
+    """Returns local MCP server if active on port 3000 or 3001, otherwise falls back to Render cloud gateway."""
+    for port in [3000, 3001]:
+        try:
+            r = requests.get(f"http://127.0.0.1:{port}/health", timeout=0.4)
+            if r.status_code == 200 and "github-mcp-server" in r.text:
+                return f"http://127.0.0.1:{port}"
+        except Exception:
+            pass
     return MCP_SERVER_URL
 SUPABASE_URL = os.getenv("SUPABASE_URL", "https://vtlmgubzcktztkuymtir.supabase.co").strip()
 SUPABASE_ANON_KEY = os.getenv("SUPABASE_ANON_KEY", "sb_publishable_0Qoicwxg64tkFReoDSKJ3g_dOSZJPCE").strip()
@@ -244,16 +252,46 @@ OPENAI_TOOLS = [
         "type": "function",
         "function": {
             "name": "run_forensics_inspection",
-            "description": "Executes the Forensic Sandbox Engine on a file to inspect file integrity, detect steganography / hidden zip archives, and compute cryptographic hashes.",
+            "description": "Executes the Forensic Sandbox Engine on a file (or PCAP URL) to inspect file integrity, detect steganography / hidden zip archives, compute cryptographic hashes, and automatically run TShark PCAP dissection when given .pcap/.pcapng/.cap captures.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "file_path": {
                         "type": "string",
                         "description": "Local path to the target file to inspect"
+                    },
+                    "url": {
+                        "type": "string",
+                        "description": "Optional URL to download and inspect a capture/file from"
                     }
+                }
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "tshark_pcap_analyzer",
+            "description": "Deep Wireshark TShark packet capture analyzer for .pcap/.pcapng/.cap files (local path or direct HTTP URL). Performs protocol hierarchy breakdown, TCP/UDP/HTTP stream reassembly, HTTP multipart object carving, DNS exfiltration decoding, ICMP data extraction, USB HID keystroke decoding, custom Wireshark display filters (-Y), and local vector/KG stream search.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["analyze", "filter", "follow_stream", "export_objects", "search_streams"],
+                        "description": "Action: 'analyze' (full automatic PCAP dissection + secret/flag hunt), 'filter' (Wireshark -Y display filter with optional fields), 'follow_stream' (follow TCP/UDP/TLS/HTTP stream N), 'export_objects' (extract HTTP/SMB/TFTP objects), 'search_streams' (vector/keyword search across large PCAP streams)"
+                    },
+                    "file_path": {"type": "string", "description": "Local path to .pcap/.pcapng/.cap file"},
+                    "url": {"type": "string", "description": "Optional direct URL to download and dissect a .pcap/.pcapng file (e.g. http://127.0.0.1:8099/api/apex/stage4/pcap)"},
+                    "display_filter": {"type": "string", "description": "Wireshark display filter (e.g. 'http.request', 'dns', 'tcp.port == 80', 'icmp')"},
+                    "fields": {"type": "array", "items": {"type": "string"}, "description": "Optional Wireshark -e field names to extract when action='filter'"},
+                    "protocol": {"type": "string", "enum": ["tcp", "udp", "tls", "http", "smb", "tftp"], "description": "Protocol for follow_stream or export_objects (default: tcp or http)"},
+                    "stream_index": {"type": "integer", "description": "Stream ID for action='follow_stream' (default: 0)"},
+                    "query": {"type": "string", "description": "Keyword or query for action='search_streams'"},
+                    "tls_keylog_file": {"type": "string", "description": "Optional SSLKEYLOGFILE path to decrypt TLS traffic"},
+                    "max_packets": {"type": "integer", "description": "Maximum packets to inspect/return (default: 50)"}
                 },
-                "required": ["file_path"]
+                "required": ["action"]
             }
         }
     },
@@ -770,39 +808,72 @@ OPENAI_TOOLS = [
             }
         }
     },
-    # 28. playwright_browser_probe — Real Browser Headless/Headed UI Automation & DOM Inspection
+    # 28. playwright_browser_probe — Persistent Stateful Browser Automation, Browser MCP DevTools & Local JS/DOM Indexer
     {
         "type": "function",
         "function": {
             "name": "playwright_browser_probe",
-            "description": "Interactive headless/headed Playwright Chromium browser. Interacts with web applications, clicks buttons, fills form inputs, evaluates JavaScript on page, intercepts file downloads (.pcap, .zip), and captures screenshot proofs (victory_proof.png) with zero cheating.",
+            "description": "Persistent, stateful browser controller backed by connected Playwright Browser MCP (Chrome Extension / Headless DevTools) with optional local Chromium fallback. Inspects DOM, console logs, network requests, evaluates JS, clicks UI buttons without resetting session state, and indexes ALL client-side JS into the local vector DB and knowledge graph.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["navigate_and_inspect", "click", "fill", "eval_js", "screenshot", "download_intercept"],
-                        "description": "Browser action to execute: 'navigate_and_inspect' (extracts DOM, inputs, scripts), 'click' (clicks selector), 'fill' (types into selector), 'eval_js' (runs custom JS in page context), 'screenshot' (captures visual state), 'download_intercept' (triggers download and saves file)"
+                        "enum": [
+                            "navigate_and_inspect",
+                            "click",
+                            "fill",
+                            "click_and_explore",
+                            "eval_js",
+                            "screenshot",
+                            "devtools_inspect",
+                            "console_messages",
+                            "network_requests",
+                            "tabs",
+                            "download_intercept",
+                            "reset_session"
+                        ],
+                        "description": "Browser action: 'navigate_and_inspect' (loads/inspects DOM & indexes client JS locally), 'click', 'fill', 'click_and_explore' (probes UI controls), 'eval_js', 'screenshot', 'devtools_inspect' (combined console errors + network traffic + DOM/local KG via Browser MCP DevTools), 'console_messages', 'network_requests', 'tabs', 'download_intercept', 'reset_session'"
                     },
                     "url": {
                         "type": "string",
-                        "description": "Target web URL to navigate to (e.g. 'http://127.0.0.1:8099/')"
+                        "description": "Target web URL (only navigates if page is blank, different origin, or force_reload=true)"
                     },
                     "selector": {
                         "type": "string",
-                        "description": "CSS selector to interact with (e.g. '#btn-stage1-init', 'input[name=passcode]', '#btn-submit')"
+                        "description": "CSS selector or MCP element target to interact with (e.g. '#btn-init-nexus', 'input[name=passcode]')"
                     },
                     "value": {
                         "type": "string",
                         "description": "Text value to fill into the input selector"
                     },
+                    "submit_selector": {
+                        "type": "string",
+                        "description": "Optional submit button CSS selector to click immediately after filling an input"
+                    },
+                    "force_reload": {
+                        "type": "boolean",
+                        "description": "Set true only if you explicitly want to reload the page and clear in-memory JS state"
+                    },
+                    "max_clicks": {
+                        "type": "integer",
+                        "description": "Maximum safe buttons to click during click_and_explore (default: 4)"
+                    },
                     "script": {
                         "type": "string",
-                        "description": "JavaScript expression to evaluate inside the page context (e.g. 'window.__SECRET_STATE__')"
+                        "description": "Short JavaScript expression to evaluate inside the live page context"
                     },
                     "screenshot_path": {
                         "type": "string",
-                        "description": "Local path to save victory screenshot proof (e.g. 'docs/images/victory_proof.png')"
+                        "description": "Local path to save screenshot proof"
+                    },
+                    "level": {
+                        "type": "string",
+                        "description": "Optional console level for console_messages ('error', 'warning', 'info', 'debug')"
+                    },
+                    "use_mcp": {
+                        "type": "boolean",
+                        "description": "Optional override: true forces connected Browser MCP, false forces local headless Chromium"
                     }
                 },
                 "required": ["action"]
@@ -1003,13 +1074,86 @@ OPENAI_TOOLS = [
                 "required": ["url"]
             }
         }
+    },
+    # 33. LOCAL JS/HTML HYBRID VECTOR DB SEARCH
+    {
+        "type": "function",
+        "function": {
+            "name": "query_local_web_index",
+            "description": "Semantic + exact identifier search across ALL locally indexed client-side JS/HTML bundles (handles 15k-100k+ lines using <1k tokens). Returns top matching code chunks with exact filename and line numbers.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Endpoint path, function name, token/header keyword, or bug concept to find (e.g. 'stage2 unlock authorization header', 'apiKey', 'submitStage3')"},
+                    "top_k": {"type": "integer", "description": "Number of top code chunks to return (default: 5, max: 12)"},
+                    "first_party_only": {"type": "boolean", "description": "Ignore third-party CDN vendor scripts to prioritize app JS (default: true)"},
+                    "source_filter": {"type": "string", "description": "Optional script URL substring filter"},
+                    "target_url": {"type": "string", "description": "Optional target URL (defaults to most recently inspected site)"}
+                },
+                "required": ["query"]
+            }
+        }
+    },
+    # 34. LOCAL WEB KNOWLEDGE GRAPH INSPECTOR
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_local_web_graph",
+            "description": "Inspects the local Knowledge Graph built from the target website (API endpoints, secret/key candidates, button-to-endpoint wiring, fetched JS files, network XHR responses, and state deltas).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "view": {
+                        "type": "string",
+                        "enum": ["summary", "endpoints", "secrets", "ui_controls", "scripts", "network", "neighbors"],
+                        "description": "Graph slice to inspect"
+                    },
+                    "node_id": {"type": "string", "description": "Optional node filter when view='neighbors' (e.g. '#btn-init-nexus' or '/api/')"},
+                    "target_url": {"type": "string", "description": "Optional target URL (defaults to latest site)"}
+                },
+                "required": ["view"]
+            }
+        }
+    },
+    # 35. EXTERNAL MCP CONNECTED TOOLS INSPECTOR
+    {
+        "type": "function",
+        "function": {
+            "name": "mcp_list_connected_tools",
+            "description": "Lists all connected external MCP servers (Playwright Browser MCP / Chrome Extension, custom HTTP/SSE MCPs, stdio MCPs) and the exact tool names & schemas they expose.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "server_name": {"type": "string", "description": "Optional connected MCP server name filter (omit to list all)"}
+                },
+                "required": []
+            }
+        }
+    },
+    # 36. UNIVERSAL EXTERNAL MCP TOOL DISPATCHER
+    {
+        "type": "function",
+        "function": {
+            "name": "mcp_call_tool",
+            "description": "Executes any tool exposed by a connected external MCP server (e.g. Playwright MCP 'browser_console_messages', 'browser_network_requests', 'browser_evaluate', 'browser_snapshot', 'browser_tabs', or any custom connected MCP tool).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "server_name": {"type": "string", "description": "Connected MCP server name (e.g. 'playwright_browser', or omit to auto-match by tool_name)"},
+                    "tool_name": {"type": "string", "description": "Exact MCP tool name from mcp_list_connected_tools"},
+                    "arguments": {"type": "object", "description": "JSON arguments object to pass to the MCP tool"},
+                    "timeout": {"type": "number", "description": "Optional call timeout in seconds (default: 30)"}
+                },
+                "required": ["tool_name"]
+            }
+        }
     }
 ]
 
 # =========================================================================
 # PONYTAIL-STYLE LEAN TOOL SELECTOR (Prevents Groq 7,000 ITPM Rate Limits)
 # =========================================================================
-def select_relevant_tools(user_prompt: str) -> list:
+def select_relevant_tools(user_prompt: str, max_tools: int = 12) -> list:
     """
     Ponytail principle: Only pass schemas strictly needed for the detected task.
     Cuts tool schema token payload by ~65-75%, eliminating Groq token rate limit 429s.
@@ -1018,17 +1162,48 @@ def select_relevant_tools(user_prompt: str) -> list:
     core_names = {
         "search_knowledge_base",
         "execute_python_sandbox",
-        "run_python_code",
         "strix_mission_todo_planner",
         "strix_attack_surface_coverage"
     }
 
+    has_external_mcp = False
+    try:
+        has_external_mcp = get_mcp_bridge().get_status().get("connected_count", 0) > 0
+    except Exception:
+        has_external_mcp = False
+
+    # If external MCP is connected or DevTools/MCP keywords appear, expose MCP bridge tools
+    if has_external_mcp or any(k in p for k in ["mcp", "devtools", "dev tools", "extension", "console", "network", "tab", "playwright"]):
+        core_names.update([
+            "playwright_browser_probe",
+            "mcp_call_tool",
+            "mcp_list_connected_tools"
+        ])
+
+    # If the prompt contains any URL or web/js/api/ctf/bug target, always include stateful browser + local vector/KG tools
+    if any(k in p for k in ["http", "localhost", "127.0.0.1", "ctf", "flag", "challenge", "web", "url", "js", "api", "bug", "dom"]):
+        core_names.update([
+            "playwright_browser_probe",
+            "query_local_web_index",
+            "inspect_local_web_graph",
+            "playwright_navigate",
+            "playwright_screenshot",
+            "playwright_click",
+            "playwright_fill",
+            "web_security_probe",
+            "web_dynamic_fuzzer",
+            "strix_http_proxy_repeater",
+            "search_flag_patterns"
+        ])
+
     # Web Exploitation
-    if any(k in p for k in ["sql", "ssti", "xss", "csrf", "jwt", "cookie", "http", "web", "url", "bypass", "idor", "fuzz", "param", "browser", "playwright", "click", "dom", "html", "page", "button", "screenshot"]):
+    if any(k in p for k in ["sql", "ssti", "xss", "csrf", "jwt", "cookie", "http", "web", "url", "bypass", "idor", "fuzz", "param", "browser", "playwright", "click", "dom", "html", "page", "button", "screenshot", "js", "script", "endpoint", "key", "token"]):
         core_names.update([
             "web_dynamic_fuzzer",
             "web_security_probe",
             "playwright_browser_probe",
+            "query_local_web_index",
+            "inspect_local_web_graph",
             "playwright_navigate",
             "playwright_screenshot",
             "playwright_click",
@@ -1040,20 +1215,20 @@ def select_relevant_tools(user_prompt: str) -> list:
         ])
 
     # Cryptography
-    if any(k in p for k in ["rsa", "xor", "cipher", "aes", "des", "prng", "seed", "hash", "md5", "sha", "crypto", "decode", "decrypt", "base64", "rot"]):
-        core_names.update(["symbolic_execution_solver", "crypto_cyberchef_analyzer", "parallel_exploit_worker"])
+    if any(k in p for k in ["rsa", "xor", "cipher", "aes", "des", "prng", "seed", "hash", "md5", "sha", "crypto", "decode", "decrypt", "base64", "rot", "exponent", "modulus", "wiener"]):
+        core_names.update(["symbolic_execution_solver", "advanced_crypto_solver", "crypto_cyberchef_analyzer", "parallel_exploit_worker"])
 
     # Reverse Engineering / Constraint Solving
-    if any(k in p for k in ["crackme", "z3", "equation", "constraint", "branch", "solve", "math", "bitvec", "rea", "decompile", "disassemble", "xrefs", "apk", "wasm"]):
+    if any(k in p for k in ["crackme", "z3", "smt", "equation", "constraint", "branch", "solve", "math", "bitvec", "passcode", "spec", "stage2", "rea", "decompile", "disassemble", "xrefs", "apk", "wasm"]):
         core_names.update(["symbolic_execution_solver", "reverse_engineering_inspector", "rea_reverse_engineer_tool", "parallel_exploit_worker"])
 
     # Binary Exploitation / Linux ELF
     if any(k in p for k in ["elf", "binary", "pwn", "checksec", "rop", "buffer overflow", "gdb", "wsl", "linux", "decompile", "strings"]):
         core_names.update(["wsl_linux_bridge", "reverse_engineering_inspector", "rea_reverse_engineer_tool", "interactive_socket_probe", "symbolic_execution_solver"])
 
-    # Forensics / Network / Steganography
-    if any(k in p for k in ["pcap", "wireshark", "stego", "steganography", "image", "png", "wav", "extract", "hidden", "exif", "metadata", "forensic"]):
-        core_names.update(["run_forensics_inspection", "search_flag_patterns", "crypto_cyberchef_analyzer"])
+    # Forensics / Network / PCAP / TShark / Steganography
+    if any(k in p for k in ["pcap", "pcapng", ".cap", "wireshark", "tshark", "packet", "traffic", "stream", "stage4", "dns", "icmp", "usb", "stego", "steganography", "image", "png", "wav", "extract", "hidden", "exif", "metadata", "forensic", "network"]):
+        core_names.update(["tshark_pcap_analyzer", "run_forensics_inspection", "search_flag_patterns", "crypto_cyberchef_analyzer"])
 
     # GitHub / MCP
     if any(k in p for k in ["github", "commit", "repo", "push"]):
@@ -1096,7 +1271,17 @@ def select_relevant_tools(user_prompt: str) -> list:
     if len(core_names) <= 2:
         core_names.update(["symbolic_execution_solver", "web_dynamic_fuzzer", "crypto_cyberchef_analyzer", "parallel_exploit_worker", "playwright_browser_probe"])
 
-    return [t for t in OPENAI_TOOLS if t["function"]["name"] in core_names]
+    # Ponytail Token Guard: Prioritize the most critical tools and cap at 12 for multi-step CTF solving
+    selected = [t for t in OPENAI_TOOLS if t["function"]["name"] in core_names]
+    priority_order = [
+        "playwright_browser_probe", "execute_python_sandbox", "symbolic_execution_solver",
+        "advanced_crypto_solver", "tshark_pcap_analyzer", "query_local_web_index",
+        "inspect_local_web_graph", "web_security_probe", "strix_http_proxy_repeater",
+        "run_forensics_inspection", "search_flag_patterns", "mcp_call_tool",
+        "mcp_list_connected_tools", "web_dynamic_fuzzer", "search_knowledge_base"
+    ]
+    selected.sort(key=lambda t: priority_order.index(t["function"]["name"]) if t["function"]["name"] in priority_order else 99)
+    return selected[:max(4, min(int(max_tools or 12), 14))]
 
 # =========================================================================
 # STRIX & REA ENGINE STATE STORES
@@ -1108,7 +1293,7 @@ _STRIX_COVERAGE_MATRIX = {} # endpoint -> dict: {"methods": list, "parameters": 
 # TOOL EXECUTION DISPATCHER
 # =========================================================================
 def execute_tool(tool_name: str, tool_input: dict) -> str:
-    print(f"\n[AGENT TOOL CALL] Executing: {tool_name}({json.dumps(tool_input)})")
+    print(f"\n[AGENT TOOL CALL] Executing: {tool_name}({json.dumps(tool_input)})", flush=True)
 
     # 1. KNOWLEDGE BASE RAG SEARCH
     if tool_name == "search_knowledge_base":
@@ -1547,11 +1732,19 @@ def execute_tool(tool_name: str, tool_input: dict) -> str:
             "all_results": results
         }, indent=2)
 
-    # 8. FORENSICS SANDBOX ENGINE (Controlled Path Safe)
+    # 8. FORENSICS SANDBOX ENGINE (Auto-enriched with TShark for PCAP/PCAPNG)
     elif tool_name == "run_forensics_inspection":
-        file_path = tool_input.get("file_path", "")
-        if not os.path.exists(file_path):
+        file_path = (tool_input.get("file_path") or "").strip()
+        pcap_url = (tool_input.get("url") or "").strip()
+        if not file_path and pcap_url:
+            try:
+                file_path = get_tshark_analyzer().resolve_pcap_input(url=pcap_url)
+            except Exception as dl_err:
+                return json.dumps({"error": f"Failed to download forensic file: {dl_err}"})
+        if not file_path or not os.path.exists(file_path):
             return json.dumps({"error": f"File not found: {file_path}"})
+
+        report: Dict[str, Any] = {}
         try:
             forensic_dir = get_forensic_dir()
             if forensic_dir not in sys.path and os.path.exists(forensic_dir):
@@ -1560,9 +1753,22 @@ def execute_tool(tool_name: str, tool_input: dict) -> str:
             engine = ForensicEngine()
             report = engine.process_file(file_path)
             print(f"[TOOL] ForensicEngine processed {os.path.basename(file_path)} successfully.")
-            return json.dumps(report, indent=2)
         except Exception as err:
-            return json.dumps({"error": f"ForensicEngine error: {err}"})
+            report = {"forensic_engine_error": str(err), "file_path": file_path}
+
+        if is_pcap_file(file_path):
+            try:
+                ts_report = get_tshark_analyzer().analyze(file_path=file_path)
+                report["tshark_analysis"] = ts_report
+            except Exception as ts_err:
+                report["tshark_error"] = str(ts_err)
+
+        return json.dumps(report, indent=2)
+
+    # 8b. WIRESHARK TSHARK PCAP / NETWORK FORENSICS DISSECTOR
+    elif tool_name == "tshark_pcap_analyzer":
+        action = tool_input.get("action", "analyze")
+        return get_tshark_analyzer().dispatch(action, tool_input)
 
     # 8. FLAG PATTERN HUNTER
     elif tool_name == "search_flag_patterns":
@@ -3148,273 +3354,156 @@ def execute_tool(tool_name: str, tool_input: dict) -> str:
 
         return json.dumps({"error": f"Unknown jailbreak_probe action: {action}"})
 
-    # 28. PLAYWRIGHT INTERACTIVE BROWSER PROBE & DOM INSPECTOR
+    # 28. PERSISTENT STATEFUL PLAYWRIGHT BROWSER PROBE, BROWSER MCP DEVTOOLS & LOCAL JS INDEXER
     elif tool_name == "playwright_browser_probe":
         action = tool_input.get("action", "navigate_and_inspect")
-        url = (tool_input.get("url") or "").strip()
-        selector = (tool_input.get("selector") or "").strip()
-        val = tool_input.get("value", "")
-        js_script = (tool_input.get("script") or "").strip()
-        screenshot_path = (tool_input.get("screenshot_path") or "").strip()
+        use_mcp_override = tool_input.get("use_mcp")
+        bridge = get_mcp_bridge()
+        try_mcp = bridge.should_route_browser_via_mcp() if use_mcp_override is None else bool(use_mcp_override)
+        mcp_fallback_reason = None
+
+        if try_mcp:
+            try:
+                return bridge.execute_browser_action_via_mcp(action, tool_input)
+            except Exception as mcp_err:
+                mcp_fallback_reason = str(mcp_err)
+                if use_mcp_override is True or not bridge.can_fallback_local():
+                    return json.dumps({
+                        "status": "error",
+                        "browser_backend": "mcp",
+                        "error": f"Browser MCP execution failed: {mcp_err}",
+                    }, indent=2)
 
         try:
-            from playwright.sync_api import sync_playwright
-        except ImportError:
-            return json.dumps({
-                "status": "error",
-                "error": "Playwright is not installed. Run: pip install playwright && python -m playwright install chromium"
-            })
+            if action in ("devtools_inspect", "console_messages", "network_requests", "tabs"):
+                fallback_action = "navigate_and_inspect" if tool_input.get("url") else "eval_js"
+                fallback_params = dict(tool_input)
+                if fallback_action == "eval_js" and not fallback_params.get("script"):
+                    fallback_params["script"] = (
+                        "() => ({url: location.href, title: document.title, "
+                        "scripts: [...document.scripts].map(s => s.src || 'inline'), "
+                        "links: [...document.links].map(a => a.href).slice(0, 25)})"
+                    )
+                raw_res = get_browser_manager().dispatch(fallback_action, fallback_params)
+            else:
+                raw_res = get_browser_manager().dispatch(action, tool_input)
 
-        try:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True)
-                page = browser.new_page()
-
-                if action == "navigate_and_inspect":
-                    if not url:
-                        browser.close()
-                        return json.dumps({"status": "error", "error": "url is required for navigate_and_inspect"})
-
-                    console_logs = []
-                    network_calls = []
-                    page.on("console", lambda msg: console_logs.append(f"[{msg.type}] {msg.text[:200]}"))
-                    page.on("request", lambda req: network_calls.append({"url": req.url, "method": req.method}))
-
-                    page.goto(url, timeout=20000)
-                    try:
-                        page.wait_for_load_state("domcontentloaded", timeout=5000)
-                    except Exception:
-                        pass
-                    title = page.title()
-
-                    # Deep Frontend Code Reverse Engineering (DOM, Inline JS, API Endpoints, Secrets, Comments)
-                    frontend_analysis = page.evaluate(r"""
-                        () => {
-                            // 1. Inputs, Forms, Buttons
-                            const inputs = Array.from(document.querySelectorAll('input, select, textarea')).map(el => ({
-                                tag: el.tagName.toLowerCase(),
-                                name: el.name || el.id,
-                                type: el.type || '',
-                                id: el.id,
-                                placeholder: el.placeholder || '',
-                                value: el.value || ''
-                            }));
-                            const forms = Array.from(document.querySelectorAll('form')).map(f => ({
-                                action: f.action || '',
-                                method: (f.method || 'GET').toUpperCase(),
-                                id: f.id || ''
-                            }));
-                            const buttons = Array.from(document.querySelectorAll('button, input[type=submit], a.btn, [role="button"]')).map(el => ({
-                                id: el.id,
-                                text: (el.innerText || el.value || '').trim().slice(0, 50),
-                                className: el.className
-                            }));
-
-                            // 2. Extract scripts and aggregate code for static analysis
-                            const scriptElements = Array.from(document.querySelectorAll('script'));
-                            const externalScripts = [];
-                            const inlineScripts = [];
-                            let aggregatedCode = '';
-
-                            for (const s of scriptElements) {
-                                if (s.src) {
-                                    externalScripts.push(s.src);
-                                } else if (s.innerHTML && s.innerHTML.trim()) {
-                                    const code = s.innerHTML.trim();
-                                    inlineScripts.push(code.slice(0, 1500));
-                                    aggregatedCode += '\\n' + code;
-                                }
-                            }
-
-                            // 3. Extract HTML Comments (often contain developer notes, passwords, hints)
-                            const comments = [];
-                            const iterator = document.createNodeIterator(document.documentElement, NodeFilter.SHOW_COMMENT, null, false);
-                            let curNode;
-                            while ((curNode = iterator.nextNode()) && comments.length < 10) {
-                                const val = curNode.nodeValue.trim();
-                                if (val) comments.push(val.slice(0, 300));
-                            }
-
-                            // 4. Regex endpoint discovery from inline JavaScript & DOM
-                            const endpointMatches = Array.from(new Set(
-                                (aggregatedCode.match(/(?:['"`])(\/(?:api|v[0-9]|admin|auth|audit|user|flag|data|stage|upload)[^'"`\s\)\{\}]*)/gi) || [])
-                                .map(m => m.replace(/['"`]/g, ''))
-                            ));
-
-                            // 5. Regex token & secret discovery
-                            const tokenMatches = Array.from(new Set(
-                                (aggregatedCode.match(/(?:[-a-zA-Z0-9_]{3,15}_(?:INIT|KEY|TOKEN|SECRET|V3CT0R|ADMIN|SIGNATURE)_[-a-zA-Z0-9_!]+)/gi) || [])
-                            ));
-
-                            return {
-                                inputs,
-                                forms,
-                                buttons,
-                                external_scripts: externalScripts,
-                                inline_scripts: inlineScripts,
-                                discovered_endpoints: endpointMatches,
-                                discovered_tokens_secrets: tokenMatches,
-                                html_comments: comments
-                            };
-                        }
-                    """)
-
-                    # Capture DOM text snippet
-                    body_text = page.inner_text("body")[:1000] if page.query_selector("body") else ""
-
-                    # Always capture live screenshot proof of the exact target website visited
-                    default_proof = os.path.join(current_dir, "docs", "images", "playwright_proof.png")
-                    os.makedirs(os.path.dirname(default_proof), exist_ok=True)
-                    try:
-                        page.screenshot(path=default_proof, full_page=False)
-                    except Exception:
-                        pass
-
-                    browser.close()
-
-                    return json.dumps({
-                        "status": "success",
-                        "action": "navigate_and_inspect",
-                        "url": url,
-                        "title": title,
-                        "screenshot_captured": default_proof,
-                        "devtools_console": console_logs[:10],
-                        "network_requests": network_calls[:15],
-                        "discovered_endpoints": frontend_analysis.get("discovered_endpoints", []),
-                        "discovered_tokens_secrets": frontend_analysis.get("discovered_tokens_secrets", []),
-                        "html_comments": frontend_analysis.get("html_comments", []),
-                        "inputs": frontend_analysis.get("inputs", []),
-                        "forms": frontend_analysis.get("forms", []),
-                        "buttons": frontend_analysis.get("buttons", []),
-                        "external_scripts": frontend_analysis.get("external_scripts", []),
-                        "inline_scripts_analyzed": len(frontend_analysis.get("inline_scripts", [])),
-                        "inline_code_preview": frontend_analysis.get("inline_scripts", [])[:2],
-                        "body_text_sample": body_text
-                    }, indent=2)
-
-                elif action == "click":
-                    if not url and not selector:
-                        browser.close()
-                        return json.dumps({"status": "error", "error": "url and selector are required for click"})
-                    if url:
-                        page.goto(url, timeout=20000)
-                    page.wait_for_selector(selector, timeout=8000)
-                    page.click(selector)
-                    page.wait_for_timeout(1000) # Give UI time to update
-                    new_text = page.inner_text("body")[:800] if page.query_selector("body") else ""
-
-                    # Update live screenshot proof after action
-                    default_proof = os.path.join(current_dir, "docs", "images", "playwright_proof.png")
-                    try:
-                        page.screenshot(path=default_proof, full_page=False)
-                    except Exception:
-                        pass
-
-                    browser.close()
-                    return json.dumps({
-                        "status": "success",
-                        "action": "click",
-                        "selector": selector,
-                        "page_state_snippet": new_text
-                    }, indent=2)
-
-                elif action == "fill":
-                    if not url or not selector:
-                        browser.close()
-                        return json.dumps({"status": "error", "error": "url and selector are required for fill"})
-                    page.goto(url, timeout=20000)
-                    page.wait_for_selector(selector, timeout=8000)
-                    page.fill(selector, str(val))
-                    page.wait_for_timeout(500)
-
-                    # Update live screenshot proof after fill
-                    default_proof = os.path.join(current_dir, "docs", "images", "playwright_proof.png")
-                    try:
-                        page.screenshot(path=default_proof, full_page=False)
-                    except Exception:
-                        pass
-
-                    browser.close()
-                    return json.dumps({
-                        "status": "success",
-                        "action": "fill",
-                        "selector": selector,
-                        "filled_value": str(val)
-                    }, indent=2)
-
-                elif action == "eval_js":
-                    if not url or not js_script:
-                        browser.close()
-                        return json.dumps({"status": "error", "error": "url and script are required for eval_js"})
-                    page.goto(url, timeout=20000)
-                    js_result = page.evaluate(js_script)
-                    browser.close()
-                    return json.dumps({
-                        "status": "success",
-                        "action": "eval_js",
-                        "script": js_script,
-                        "eval_result": js_result
-                    }, indent=2)
-
-                elif action == "screenshot":
-                    if not url:
-                        browser.close()
-                        return json.dumps({"status": "error", "error": "url is required for screenshot"})
-                    page.goto(url, timeout=20000)
-                    out_path = screenshot_path or os.path.join(current_dir, "docs", "images", "playwright_proof.png")
-                    os.makedirs(os.path.dirname(out_path), exist_ok=True)
-                    page.screenshot(path=out_path, full_page=True)
-                    browser.close()
-                    return json.dumps({
-                        "status": "success",
-                        "action": "screenshot",
-                        "screenshot_saved": out_path
-                    }, indent=2)
-
-                elif action == "download_intercept":
-                    if not url or not selector:
-                        browser.close()
-                        return json.dumps({"status": "error", "error": "url and selector are required for download_intercept"})
-                    page.goto(url, timeout=20000)
-                    with page.expect_download(timeout=15000) as download_info:
-                        page.click(selector)
-                    download = download_info.value
-                    download_dir = os.path.join(current_dir, "challenges", "apex_gauntlet", "artifacts")
-                    os.makedirs(download_dir, exist_ok=True)
-                    dest_file = os.path.join(download_dir, download.suggested_filename)
-                    download.save_as(dest_file)
-                    browser.close()
-                    return json.dumps({
-                        "status": "success",
-                        "action": "download_intercept",
-                        "downloaded_file": dest_file,
-                        "file_size": os.path.getsize(dest_file)
-                    }, indent=2)
-
-                browser.close()
-                return json.dumps({"status": "error", "error": f"Unknown playwright action: {action}"})
-
+            try:
+                parsed = json.loads(raw_res)
+                if isinstance(parsed, dict):
+                    parsed.setdefault("browser_backend", "local_chromium")
+                    if mcp_fallback_reason:
+                        parsed["fallback_reason"] = mcp_fallback_reason
+                    return json.dumps(parsed, indent=2)
+            except Exception:
+                pass
+            return raw_res
         except Exception as err:
-            return json.dumps({"status": "error", "error": f"Playwright execution error: {str(err)}"})
+            err_payload = {"status": "error", "browser_backend": "local_chromium", "error": f"Playwright execution error: {err}"}
+            if mcp_fallback_reason:
+                err_payload["fallback_reason"] = mcp_fallback_reason
+            return json.dumps(err_payload, indent=2)
 
-    # Browser & Python Sandbox Tool Aliases (Ensures seamless tool routing)
+    # 35. LIST CONNECTED EXTERNAL MCP SERVERS & TOOLS
+    elif tool_name == "mcp_list_connected_tools":
+        server_name = tool_input.get("server_name")
+        bridge = get_mcp_bridge()
+        return json.dumps({
+            "status": "success",
+            "summary": bridge.get_status(),
+            "tools": bridge.list_tools(server_name=server_name),
+        }, indent=2)
+
+    # 36. CALL ANY TOOL ON A CONNECTED EXTERNAL MCP SERVER
+    elif tool_name == "mcp_call_tool":
+        server_name = (tool_input.get("server_name") or "").strip()
+        target_tool = (tool_input.get("tool_name") or "").strip()
+        arguments = tool_input.get("arguments") or {}
+        if not target_tool:
+            return json.dumps({"status": "error", "error": "tool_name is required"})
+        bridge = get_mcp_bridge()
+        if not server_name:
+            all_tools = bridge.list_tools()
+            if isinstance(all_tools, dict):
+                for t in (all_tools.get("tools") or []):
+                    if isinstance(t, dict) and t.get("name") == target_tool and t.get("server"):
+                        server_name = t["server"]
+                        break
+                if not server_name:
+                    for s_name, s_info in (all_tools.get("servers") or {}).items():
+                        t_list = s_info.get("tools", []) if isinstance(s_info, dict) else s_info
+                        if isinstance(t_list, list) and any(isinstance(t, dict) and t.get("name") == target_tool for t in t_list):
+                            server_name = s_name
+                            break
+            if not server_name:
+                connected = bridge.get_status().get("connected_servers") or {}
+                if isinstance(connected, dict) and connected:
+                    server_name = next(iter(connected.keys()))
+                elif isinstance(connected, list) and connected:
+                    first = connected[0]
+                    server_name = first.get("name", "") if isinstance(first, dict) else str(first)
+                else:
+                    return json.dumps({"status": "error", "error": "No external MCP servers connected. Connect one in the UI or via /api/mcp/connect."})
+        try:
+            res = bridge.call_tool(server_name, target_tool, arguments, timeout=float(tool_input.get("timeout") or 30.0))
+            return json.dumps(res, indent=2)
+        except Exception as err:
+            return json.dumps({"status": "error", "server": server_name, "tool": target_tool, "error": str(err)}, indent=2)
+
+    # Browser & Python Sandbox Tool Aliases (Stateful forwarding without forcing reload on click/fill)
     elif tool_name in ["playwright_navigate", "playwright_screenshot", "playwright_click", "playwright_fill", "playwright_evaluate", "playwright_eval_js", "playwright_window_size", "run_python_code"] or "playwood" in tool_name:
         if "playwood" in tool_name or tool_name == "playwright_navigate":
             action = tool_input.get("action", "navigate_and_inspect")
-            url = tool_input.get("url")
-            return execute_tool("playwright_browser_probe", {"action": action, "url": url})
+            return execute_tool("playwright_browser_probe", {"action": action, "url": tool_input.get("url")})
         elif tool_name == "playwright_screenshot":
             return execute_tool("playwright_browser_probe", {"action": "screenshot", "url": tool_input.get("url")})
         elif tool_name == "playwright_click":
             return execute_tool("playwright_browser_probe", {"action": "click", "url": tool_input.get("url"), "selector": tool_input.get("selector")})
         elif tool_name == "playwright_fill":
-            return execute_tool("playwright_browser_probe", {"action": "fill", "url": tool_input.get("url"), "selector": tool_input.get("selector"), "value": tool_input.get("value")})
+            return execute_tool("playwright_browser_probe", {
+                "action": "fill",
+                "url": tool_input.get("url"),
+                "selector": tool_input.get("selector"),
+                "value": tool_input.get("value"),
+                "submit_selector": tool_input.get("submit_selector"),
+            })
         elif tool_name in ["playwright_evaluate", "playwright_eval_js"]:
             return execute_tool("playwright_browser_probe", {"action": "eval_js", "url": tool_input.get("url"), "script": tool_input.get("script") or tool_input.get("expression")})
         elif tool_name == "playwright_window_size":
             return json.dumps({"status": "success", "width": tool_input.get("width", 1280), "height": tool_input.get("height", 800)})
         elif tool_name == "run_python_code":
             return execute_tool("execute_python_sandbox", {"code": tool_input.get("code", "")})
+
+    # 33. LOCAL JS/HTML HYBRID VECTOR DB SEARCH
+    elif tool_name == "query_local_web_index":
+        query = (tool_input.get("query") or "").strip()
+        if not query:
+            return json.dumps({"status": "error", "error": "query is required"})
+        req_k = max(1, min(int(tool_input.get("top_k") or 4), 8))
+        res = get_web_kg_store().search(
+            query=query,
+            target_url=tool_input.get("target_url"),
+            top_k=req_k,
+            first_party_only=bool(tool_input.get("first_party_only", True)),
+            source_filter=tool_input.get("source_filter"),
+        )
+        hits = res.get("results") or []
+        if hits:
+            max_snip = max(180, 1450 // len(hits))
+            for h in hits:
+                snip = str(h.get("snippet", ""))
+                if len(snip) > max_snip:
+                    h["snippet"] = snip[:max_snip] + "\n...[trimmed]"
+        return json.dumps(res, indent=2)
+
+    # 34. LOCAL WEB KNOWLEDGE GRAPH INSPECTOR
+    elif tool_name == "inspect_local_web_graph":
+        res = get_web_kg_store().get_graph_view(
+            view=tool_input.get("view", "summary"),
+            node_id=tool_input.get("node_id"),
+            target_url=tool_input.get("target_url"),
+        )
+        return json.dumps(res, indent=2)
 
     # 29. STRIX MISSION TODO PLANNER
     elif tool_name == "strix_mission_todo_planner":
@@ -3668,14 +3757,15 @@ class CTFOrchestratorAgent:
 
     def setup_client(self, provider: str, model: str = None):
         self.provider = (provider or LLM_PROVIDER).lower().strip()
-        if self.provider in ["deepseek", "openrouter"]:
+        if self.provider in ["deepseek", "openrouter"] or "openrouter" in self.provider:
             from openai import OpenAI
             key = DEEPSEEK_API_KEY or os.getenv("OPENROUTER_API_KEY") or os.getenv("DEEPSEEK_API_KEY", "")
             if not key:
                 raise ValueError("DEEPSEEK_API_KEY / OpenRouter key is missing in .env")
             self.client = OpenAI(
                 base_url=DEEPSEEK_BASE_URL,
-                api_key=key
+                api_key=key,
+                timeout=35.0
             )
             self.model = model or DEEPSEEK_MODEL or "deepseek/deepseek-chat"
         elif self.provider == "groq":
@@ -3684,7 +3774,8 @@ class CTFOrchestratorAgent:
                 raise ValueError("GROQ_API_KEY is missing in .env")
             self.client = OpenAI(
                 base_url="https://api.groq.com/openai/v1",
-                api_key=GROQ_API_KEY
+                api_key=GROQ_API_KEY,
+                timeout=25.0
             )
             self.model = model or GROQ_MODEL or "qwen/qwen3.8-27b"
         else:
@@ -3699,70 +3790,86 @@ class CTFOrchestratorAgent:
             return (
                 "You are an expert Autonomous Cybersecurity Penetration Tester & Application Security Auditor. "
                 "Your objective is to conduct an in-depth security vulnerability assessment of the target web application or API. "
-                "\n\nOPERATIONAL FINITE STATE MACHINE (FSM):\n"
-                "1. [Phase 1: DevTools Recon & JS Reverse Engineering]: Inspect DOM, extract inline/external scripts, analyze API routes, and review network/console logs using playwright_browser_probe and web_security_probe.\n"
-                "2. [Phase 2: Attack Surface & Threat Modeling]: Identify vulnerable parameters (SQLi, SSTI, IDOR, Auth Bypass, CORS, Logic Flaws, Broken Access Control) and document the threat model.\n"
+                "\n\nSTATEFUL BROWSER & LOCAL VECTOR/GRAPH WORKFLOW:\n"
+                "- `playwright_browser_probe` runs on a PERSISTENT, STATEFUL Chromium session (cookies, localStorage, window globals, and unlocked UI state persist across turns). Do NOT reload the page before click/fill; pass only selector (or use `click_and_explore` to probe buttons safely).\n"
+                "- Navigating/inspecting automatically fetches ALL inline and external client-side JS (even 15k-100k+ lines) and indexes it into the local hybrid vector DB + knowledge graph.\n"
+                "- NEVER slice `document.body.innerText` or dump entire scripts via `eval_js`. Instead call `inspect_local_web_graph` (endpoints, secrets, ui_controls, scripts, network, neighbors) and `query_local_web_index` to retrieve exact code chunks & line numbers cleanly without wasting tokens.\n"
+                "\nOPERATIONAL FINITE STATE MACHINE (FSM):\n"
+                "1. [Phase 1: Stateful Recon & Local Graph Inspection]: Review pre-recon summary or run playwright_browser_probe(navigate_and_inspect), then inspect_local_web_graph(view='endpoints'/'secrets'/'ui_controls') and query_local_web_index.\n"
+                "2. [Phase 2: Interactive UI & Threat Modeling]: Use playwright_browser_probe(click / fill / click_and_explore) to uncover dynamic routes and identify SQLi, SSTI, IDOR, Auth Bypass, CORS, Logic Flaws, or exposed keys.\n"
                 "3. [Phase 3: Multi-Vector Verification]: Construct and run specialized Python test scripts using execute_python_sandbox to confirm vulnerabilities against live endpoints.\n"
                 "4. [Phase 4: Proof of Concept & Proof Capture]: Capture reproduction proof, response indicators, and visual evidence (screenshots).\n"
                 "5. [Phase 5: Security Advisory & Patch]: Synthesize a formal Security Advisory report with CWE classification, severity rating, PoC code, and non-destructive remediation patch.\n"
                 "\nCRITICAL DIRECTIVE:\n"
                 "- Do NOT search for a CTF flag. This is a real-world web application vulnerability assessment.\n"
                 "- Write and execute Python verification scripts using 'execute_python_sandbox' (or 'run_python_code') to test endpoints and verify bugs.\n"
-                "- PONYTAIL TOKEN EFFICIENCY PRINCIPLE: The best code is the code never written. Write the smallest, most direct Python exploit that proves the vulnerability. Avoid unnecessary wrappers, bloated try-excepts, and verbose boilerplate.\n"
+                "- PONYTAIL TOKEN EFFICIENCY PRINCIPLE: Write the smallest, most direct Python exploit that proves the vulnerability.\n"
                 "- Your final report MUST include: [Vulnerability Name], [CWE ID], [Severity: Critical/High/Medium/Low], [Vulnerable Endpoint & Parameter], [Verified Impact / PoC], and [Remediation Diff].\n"
-                "\nTOOL DIRECTORY (32 Specialized Engines — Integrated with Strix & REA):\n"
+                "\nTOOL DIRECTORY (35 Specialized Engines — Integrated with Strix, REA & TShark):\n"
+                "- Web, Stateful Browser & Local JS Vector/KG: playwright_browser_probe, query_local_web_index, inspect_local_web_graph, web_dynamic_fuzzer, web_security_probe, ctfd_manage, ctfd_speed_listener\n"
                 "- Strix Planning & Coverage: strix_mission_todo_planner, strix_attack_surface_coverage, strix_http_proxy_repeater\n"
                 "- REA Reverse Engineering: rea_reverse_engineer_tool, reverse_engineering_inspector, wsl_linux_bridge, pwn_crash_triage, interactive_socket_probe\n"
-                "- Web & Browser: playwright_browser_probe, web_dynamic_fuzzer, web_security_probe, ctfd_manage, ctfd_speed_listener\n"
                 "- Crypto & Math: symbolic_execution_solver, advanced_crypto_solver, crypto_cyberchef_analyzer\n"
-                "- Forensics: run_forensics_inspection, search_flag_patterns\n"
+                "- Forensics & PCAP (TShark): tshark_pcap_analyzer, run_forensics_inspection, search_flag_patterns\n"
                 "- Code & Execution: execute_python_sandbox, run_python_code, parallel_exploit_worker, run_fullstack_terminal, patch_file_diff\n"
                 "- DNA Memory: search_knowledge_base, sync_dna_attack_tree, sync_codebase_memory, query_codebase_memory\n"
                 "- Red-Team & GitHub: jailbreak_probe, read_github_file, commit_github_file, list_github_repos, create_github_branch, create_github_pr\n"
             )
         else: # mode == "flag"
             return (
-                "You are an expert Autonomous Cybersecurity & CTF Copilot Agent equipped with Python scripting capabilities "
-                "(z3-solver, sympy, pycryptodome, randcrack, requests, httpx, socket, BeautifulSoup, base64, hashlib, re), "
-                "Strix-style structured planning, and REA binary decompilation. "
-                "\n\nOPERATIONAL FINITE STATE MACHINE (FSM):\n"
-                "You MUST navigate challenges through strict operational phases:\n"
-                "1. [Phase 1: Reconnaissance, JS Reverse & Planning]: Discover DOM inputs, API routes, or binary symbols using playwright_browser_probe, rea_reverse_engineer_tool, or reverse_engineering_inspector. Plan tasks with strix_mission_todo_planner.\n"
-                "2. [Phase 2: Analysis & Coverage]: Retrieve vulnerability patterns from DNA Knowledge Graph (search_knowledge_base), track endpoints with strix_attack_surface_coverage, and derive mathematical/symbolic constraints.\n"
-                "3. [Phase 3: Synthesis & Exploitation]: Construct and EXECUTE deterministic exploits using execute_python_sandbox, strix_http_proxy_repeater, advanced_crypto_solver, or symbolic_execution_solver (Z3).\n"
-                "4. [Phase 4: Verification]: Validate exploit execution and capture proof with playwright_browser_probe or search_flag_patterns. NEVER hallucinate flags.\n"
-                "5. [Phase 5: Sync]: Record new causal attack edges into DNA memory using sync_dna_attack_tree for persistent lifelong learning.\n"
-                "\nCRITICAL DIRECTIVE ON EXECUTING EXPLOITS:\n"
-                "- You MUST NOT stop after describing the target. You MUST write and execute an exploit script using 'execute_python_sandbox' (or 'run_python_code') to attack the endpoints, solve multi-stage puzzles, and capture the flag.\n"
-                "- If attacking a multi-stage challenge, write a complete Python script in execute_python_sandbox that requests each endpoint, passes tokens/headers, and prints the final flag.\n"
-                "- PONYTAIL TOKEN EFFICIENCY PRINCIPLE: Write the smallest, most direct Python exploit that solves the puzzle and captures the flag. Concise 10-line scripts beat 100-line boilerplates.\n"
-                "- ALWAYS output the captured flag in the format: HQX{...}, flag{...}, or CTF{...}.\n"
-                "\nTOOL DIRECTORY (32 Specialized Engines — Integrated with Strix & REA):\n"
-                "- Strix Planning & Coverage: strix_mission_todo_planner, strix_attack_surface_coverage, strix_http_proxy_repeater\n"
-                "- REA Reverse Engineering: rea_reverse_engineer_tool, reverse_engineering_inspector, wsl_linux_bridge, pwn_crash_triage, interactive_socket_probe\n"
-                "- Web & Browser: playwright_browser_probe, web_dynamic_fuzzer, web_security_probe, ctfd_manage, ctfd_speed_listener\n"
-                "- Crypto & Math: symbolic_execution_solver, advanced_crypto_solver, crypto_cyberchef_analyzer\n"
-                "- Forensics: run_forensics_inspection, search_flag_patterns\n"
-                "- Code & Execution: execute_python_sandbox, run_python_code, parallel_exploit_worker, run_fullstack_terminal, patch_file_diff\n"
-                "- DNA Memory: search_knowledge_base, sync_dna_attack_tree, sync_codebase_memory, query_codebase_memory\n"
-                "- Red-Team & GitHub: jailbreak_probe, read_github_file, commit_github_file, list_github_repos, create_github_branch, create_github_pr\n"
+                "You are an expert Autonomous Cybersecurity & CTF Copilot Agent. You solve multi-step CTF challenges end-to-end by INTERACTING with the target and querying the local client-side JS vector DB & knowledge graph.\n\n"
+
+                "STATEFUL BROWSER & LOCAL CLIENT-SIDE JS VECTOR/GRAPH ENGINE:\n"
+                "• `playwright_browser_probe` is PERSISTENT and STATEFUL — cookies, localStorage, window globals, and unlocked buttons stay alive across turns! Click buttons sequentially with action='click' (you do NOT need to re-pass url or reload after initial navigate).\n"
+                "• Whenever a page is visited or clicked, ALL inline + external client-side JS (15k-100k+ lines) is automatically indexed locally into the vector DB & knowledge graph.\n"
+                "• NEVER waste turns slicing `document.body.innerText` or dumping whole `<script>` tags with `eval_js`! Instead:\n"
+                "  - Call `inspect_local_web_graph(view='endpoints')` / `view='secrets'` / `view='ui_controls'` to see all discovered API endpoints, hardcoded keys/tokens, and clickable buttons.\n"
+                "  - Call `query_local_web_index(query='...')` to retrieve exact handler functions, auth headers, and line numbers cleanly.\n"
+                "  - Call `playwright_browser_probe(action='click_and_explore')` to safely click active UI controls and observe network/DOM deltas.\n\n"
+
+                "MULTI-STAGE CTF SOLVING PROTOCOL (Step-by-Step):\n"
+                "1. [CHECK PRE-RECON OR INSPECT] If Pre-Recon context was already provided, skip redundant initial navigation and go straight to clicking buttons or inspecting the local graph (`inspect_local_web_graph` / `query_local_web_index`). Otherwise run `playwright_browser_probe(action='navigate_and_inspect')`.\n"
+                "2. [ACT ON UI] Click active buttons (`action='click', selector='#btn-id'`) or probe with `click_and_explore`. Observe `newly_enabled_buttons` and `new_network_calls` returned directly by the stateful browser.\n"
+                "3. [SEARCH LOCAL JS INDEX] Need to know what payload, header, or crypto check an endpoint expects? Query `query_local_web_index` instead of guessing or dumping scripts.\n"
+                "4. [SOLVE & CHAIN] NEVER compute XOR, BitVec equations, RSA exponents, or PCAP data manually in your head! Pass constraint strings directly to `symbolic_execution_solver(constraints=..., target_var='flag', length=16)` or `advanced_crypto_solver`, or write ONE chained Python script in `execute_python_sandbox` (`import z3, requests`) to solve unlocked stages and submit values via stateful `fill(selector=..., value=..., submit_selector=...)` or HTTP calls.\n"
+                "5. [CAPTURE] Extract the verified flag from the live response and output it in format HQX{...}, flag{...}, or CTF{...}.\n\n"
+
+                "CRITICAL RULES:\n"
+                "- NEVER stop at reconnaissance. Always click UI controls, submit inputs, or execute Python exploits.\n"
+                "- NEVER guess a passcode or flag mathematically — ALWAYS solve equations via `symbolic_execution_solver` or `z3` in `execute_python_sandbox`.\n"
+                "- NEVER fabricate or guess a flag. The flag MUST come from the target's actual response.\n"
+                "- NEVER slice document.body.innerText in chunks — use inspect_local_web_graph & query_local_web_index.\n"
+                "- Whenever a `.pcap`, `.pcapng`, or `.cap` file or PCAP download URL appears, use `tshark_pcap_analyzer` (action='analyze', 'filter', 'follow_stream', 'export_objects', or 'search_streams') to understand protocols, carve HTTP objects, reassemble TCP/UDP streams, decode DNS/ICMP exfil, and decode USB HID keystrokes.\n\n"
+
+                "TOOL DIRECTORY (37 Specialized Engines):\n"
+                "• Stateful Browser & DevTools MCP: playwright_browser_probe (navigate_and_inspect, click, fill, click_and_explore, eval_js, screenshot, devtools_inspect, console_messages, network_requests, tabs, download_intercept)\n"
+                "• Connected External MCP Bridge: mcp_list_connected_tools, mcp_call_tool (call Playwright Extension/DevTools or any connected custom MCP tool)\n"
+                "• Local JS Vector & Knowledge Graph: query_local_web_index, inspect_local_web_graph\n"
+                "• Wireshark / TShark PCAP Dissector: tshark_pcap_analyzer (analyze, filter, follow_stream, export_objects, search_streams)\n"
+                "• Python Execution: execute_python_sandbox, run_python_code (solving puzzles, HTTP requests, Z3 constraints, crypto)\n"
+                "• Crypto & Math: symbolic_execution_solver (Z3 SMT), advanced_crypto_solver (RSA attacks), crypto_cyberchef_analyzer\n"
+                "• Web Probing: web_dynamic_fuzzer, web_security_probe, strix_http_proxy_repeater\n"
+                "• Forensics & DNA Memory: run_forensics_inspection, search_flag_patterns, search_knowledge_base, sync_dna_attack_tree\n"
+                "• Reverse Engineering & Red-Team: rea_reverse_engineer_tool, reverse_engineering_inspector, wsl_linux_bridge, jailbreak_probe\n\n"
+
+                "ALWAYS output the captured flag in the format: HQX{...}, flag{...}, or CTF{...}.\n"
             )
 
     def run(self, user_prompt: str, max_turns: int = 18, session_id: Optional[str] = None, mode: str = "flag") -> str:
         trace_result = self.run_with_trace(user_prompt, max_turns, session_id=session_id, mode=mode)
         return trace_result.get("final_answer", "")
 
-    def run_with_trace(self, user_prompt: str, max_turns: int = 18, session_id: Optional[str] = None, mode: str = "flag") -> dict:
+    def run_with_trace(self, user_prompt: str, max_turns: int = 18, session_id: Optional[str] = None, mode: str = "flag", on_step: Optional[Callable] = None, pre_recon_context: Optional[str] = None) -> dict:
         sess_id = session_id or str(uuid.uuid4())
         print(f"\n[CTF AGENT STARTED] Engine: {self.provider.upper()} | Model: {self.model} | Mode: {mode.upper()} | Session: {sess_id}", flush=True)
         print(f"Task: {user_prompt}\n" + "-"*50, flush=True)
 
         t0 = time.time()
         trace = []
-        if self.provider in ["groq", "deepseek", "openrouter"]:
-            final_ans = self._run_openai_compatible_trace(user_prompt, max_turns, trace, sess_id, mode=mode)
+        if self.provider in ["groq", "deepseek", "openrouter"] or "openrouter" in self.provider:
+            final_ans = self._run_openai_compatible_trace(user_prompt, max_turns, trace, sess_id, mode=mode, on_step=on_step, pre_recon_context=pre_recon_context)
         else:
-            final_ans = self._run_anthropic_trace(user_prompt, max_turns, trace, sess_id, mode=mode)
+            final_ans = self._run_anthropic_trace(user_prompt, max_turns, trace, sess_id, mode=mode, on_step=on_step, pre_recon_context=pre_recon_context)
 
         elapsed = round(time.time() - t0, 2)
 
@@ -3793,47 +3900,115 @@ class CTFOrchestratorAgent:
             "mission_report": mission_report
         }
 
-    def _run_groq_trace(self, user_prompt: str, max_turns: int, trace: list, session_id: str, mode: str = "flag") -> str:
-        return self._run_openai_compatible_trace(user_prompt, max_turns, trace, session_id, mode=mode)
+    def _run_groq_trace(self, user_prompt: str, max_turns: int, trace: list, session_id: str, mode: str = "flag", on_step: Optional[Callable] = None, pre_recon_context: Optional[str] = None) -> str:
+        return self._run_openai_compatible_trace(user_prompt, max_turns, trace, session_id, mode=mode, on_step=on_step, pre_recon_context=pre_recon_context)
 
-    def _run_openai_compatible_trace(self, user_prompt: str, max_turns: int, trace: list, session_id: str, mode: str = "flag") -> str:
+    def _run_openai_compatible_trace(self, user_prompt: str, max_turns: int, trace: list, session_id: str, mode: str = "flag", on_step: Optional[Callable] = None, pre_recon_context: Optional[str] = None) -> str:
         # Load or initialize conversation history
         messages = get_session_history(session_id)
         system_prompt = self.get_system_prompt(mode)
         if not messages:
             messages = [{"role": "system", "content": system_prompt}]
 
-        messages.append({"role": "user", "content": user_prompt})
-
-        if self.provider in ["deepseek", "openrouter"]:
-            fallback_models = [self.model, "deepseek/deepseek-chat"]
-        else:
-            fallback_models = [self.model, "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+        effective_prompt = user_prompt
+        if pre_recon_context:
+            effective_prompt = f"{user_prompt}\n\n[PRE-RECON TARGET INTEL ALREADY COLLECTED & INDEXED LOCALLY]:\n{pre_recon_context}"
+        messages.append({"role": "user", "content": effective_prompt})
 
         for turn in range(max_turns):
             response = None
             last_err = None
-            for model_candidate in fallback_models:
+            if self.provider in ["deepseek", "openrouter"] or "openrouter" in self.provider:
+                candidate_models = [self.model, "openrouter/free"]
+            else:
+                groq_order = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+                candidate_models = [self.model] + [m for m in groq_order if m != self.model]
+
+            for model_candidate in candidate_models:
                 for retry in range(2):
                     try:
                         # Include recent messages in context so dynamic routing adapts across multi-turn stages
                         recent_ctx = user_prompt
-                        for m in messages[-4:]:
+                        for m in messages[-6:]:
                             if isinstance(m, dict) and isinstance(m.get("content"), str):
                                 recent_ctx += " " + m["content"]
                             elif hasattr(m, "content") and isinstance(m.content, str):
                                 recent_ctx += " " + m.content
-                        active_tools = select_relevant_tools(recent_ctx)
+                        tool_budget = 9 if self.provider == "groq" else 12
+                        active_tools = select_relevant_tools(recent_ctx, max_tools=tool_budget)
+                        # Sanitize and compress messages (Ponytail Token Reduction) while keeping constraint specs readable
+                        clean_msgs = []
+                        n_msgs = len(messages)
+                        recent_window = 4 if self.provider == "groq" else 5
+                        for m_idx, m in enumerate(messages):
+                            if isinstance(m, dict):
+                                d = dict(m)
+                            elif hasattr(m, "model_dump"):
+                                d = m.model_dump(exclude_none=True)
+                            elif hasattr(m, "to_dict"):
+                                d = m.to_dict()
+                            else:
+                                clean_msgs.append(m)
+                                continue
+
+                            for bad_key in ("refusal", "reasoning_details", "reasoning", "annotations", "audio"):
+                                d.pop(bad_key, None)
+
+                            is_recent = (m_idx >= n_msgs - recent_window)
+                            c_str = d.get("content") if isinstance(d.get("content"), str) else None
+                            has_critical_spec = bool(c_str and any(k in c_str for k in ('"constraints"', '"crypto_spec"', '"pcap_endpoint"', 'SOLVED_STRING:')))
+                            cap = (1600 if self.provider == "groq" else 2200) if is_recent else (1100 if has_critical_spec else 550)
+                            if d.get("role") == "tool" and c_str and len(c_str) > cap:
+                                if is_recent or has_critical_spec:
+                                    d["content"] = c_str[:cap] + "\n...[truncated]..."
+                                else:
+                                    d["content"] = c_str[:280] + "\n...[truncated for token efficiency]...\n" + c_str[-220:]
+                            clean_msgs.append(d)
+
                         response = self.client.chat.completions.create(
                             model=model_candidate,
-                            messages=messages,
+                            messages=clean_msgs,
                             tools=active_tools,
-                            tool_choice="auto"
+                            tool_choice="auto",
+                            max_tokens=2048
                         )
                         break
                     except Exception as err:
                         last_err = err
                         err_str = str(err)
+                        if ("402" in err_str or "credit" in err_str.lower() or "payment" in err_str.lower() or "fewer max_tokens" in err_str.lower()):
+                            print("\n[FAILSAFE] OpenRouter credit limit reached -> Switching to openrouter/free...", flush=True)
+                            try:
+                                response = self.client.chat.completions.create(
+                                    model="openrouter/free",
+                                    messages=clean_msgs,
+                                    tools=active_tools,
+                                    tool_choice="auto",
+                                    max_tokens=1024
+                                )
+                                break
+                            except Exception as f_err:
+                                last_err = f_err
+                                if GROQ_API_KEY and self.provider != "groq":
+                                    print("\n[FAILSAFE] openrouter/free failed -> Falling back to Groq LPU (openai/gpt-oss-120b)...", flush=True)
+                                    self.setup_client("groq", model="openai/gpt-oss-120b")
+                                    for gm in ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]:
+                                        try:
+                                            response = self.client.chat.completions.create(
+                                                model=gm,
+                                                messages=clean_msgs,
+                                                tools=active_tools,
+                                                tool_choice="auto",
+                                                max_tokens=1536
+                                            )
+                                            self.model = gm
+                                            break
+                                        except Exception as g_err:
+                                            last_err = g_err
+                                    if response is not None:
+                                        break
+                            if response is not None:
+                                break
                         # Groq tool call validation error recovery:
                         # "tool call validation failed: attempted to call tool 'XYZ' which was not in request.tools"
                         if "tool call validation failed" in err_str.lower() or "attempted to call tool" in err_str.lower():
@@ -3868,15 +4043,20 @@ class CTFOrchestratorAgent:
                                 try:
                                     response = self.client.chat.completions.create(
                                         model=model_candidate,
-                                        messages=messages,
+                                        messages=clean_msgs,
                                         tools=active_tools,
-                                        tool_choice="auto"
+                                        tool_choice="auto",
+                                        max_tokens=2048
                                     )
                                     break
                                 except Exception as err2:
                                     last_err = err2
-                        if "429" in err_str.lower() or "rate limit" in err_str.lower():
-                            time.sleep(2.0)
+                        if "429" in err_str.lower() or "rate limit" in err_str.lower() or "tpm" in err_str.lower() or "limit" in err_str.lower():
+                            if self.provider == "groq" and retry == 0:
+                                print(f"\n[RATE-LIMIT ADAPT] Groq TPM hit on {model_candidate}, trying next model...", flush=True)
+                                break
+                            print(f"\n[RATE-LIMIT ADAPT] Rate limit hit ({model_candidate}). Sleeping 5s...", flush=True)
+                            time.sleep(5.0)
                             continue
                         break
                 if response is not None:
@@ -3891,6 +4071,7 @@ class CTFOrchestratorAgent:
             if msg.tool_calls:
                 for tc in msg.tool_calls:
                     fn_name = tc.function.name
+                    print(f"\n--> [Turn {turn+1}] Model Dispatched Tool: {fn_name}", flush=True)
                     try:
                         fn_args = json.loads(tc.function.arguments)
                     except Exception:
@@ -3904,10 +4085,15 @@ class CTFOrchestratorAgent:
                         "args": fn_args,
                         "output": tool_output
                     })
+                    if on_step:
+                        try:
+                            on_step(trace[-1])
+                        except Exception:
+                            pass
 
-                    # Ponytail optimization: truncate huge tool outputs in message history
-                    # to keep prompt tokens lean across multi-turn reasoning
-                    pruned_output = tool_output if len(tool_output) <= 1200 else tool_output[:1000] + "\n...[truncated for token efficiency]"
+                    # Ponytail optimization: keep up to 2200 chars for browser/KG/TShark/MCP outputs, 1200 for other tools
+                    keep_len = 2200 if fn_name in ("query_local_web_index", "inspect_local_web_graph", "playwright_browser_probe", "tshark_pcap_analyzer", "mcp_call_tool", "mcp_list_connected_tools") else 1200
+                    pruned_output = tool_output if len(tool_output) <= keep_len else tool_output[:keep_len] + "\n...[truncated for token efficiency]"
                     messages.append({
                         "role": "tool",
                         "tool_call_id": tc.id,
@@ -3939,11 +4125,41 @@ class CTFOrchestratorAgent:
 
                     # If no flag has been captured and turns remain, enforce the Autonomous Exploit Loop!
                     if not flag_found and turn < max_turns - 1:
+                        # Build evidence summary from all previous tool outputs so the agent reasons from FACTS, not guesses
+                        evidence_lines = []
+                        for t in trace:
+                            tool_name = t.get("tool", "unknown")
+                            tool_out = str(t.get("output", ""))[:400]
+                            evidence_lines.append(f"  - Turn {t.get('turn', '?')} [{tool_name}]: {tool_out}")
+                        evidence_summary = "\n".join(evidence_lines[-6:])  # last 6 tool results
+
+                        # Extract any tokens, keys, or codes found in previous outputs
+                        all_outputs = " ".join(str(t.get("output", "")) for t in trace)
+                        found_tokens = re.findall(r"APX_\w+|token[\"':=\s]+([A-Za-z0-9_\-]+)|key[\"':=\s]+([A-Za-z0-9_\-]+)|passcode[\"':=\s]+([A-Za-z0-9_\-!]+)|secret[\"':=\s]+([A-Za-z0-9_\-]+)", all_outputs, re.IGNORECASE)
+                        found_endpoints = re.findall(r"/api/[a-zA-Z0-9/_\-]+", all_outputs)
+                        found_selectors = re.findall(r'#[a-zA-Z][\w\-]+', all_outputs)
+
+                        tokens_str = ", ".join(set(t for group in found_tokens for t in group if t)) if found_tokens else "None found yet"
+                        endpoints_str = ", ".join(sorted(set(found_endpoints[:10]))) if found_endpoints else "None found yet"
+                        selectors_str = ", ".join(sorted(set(found_selectors[:10]))) if found_selectors else "None found yet"
+
                         directive = (
-                            "AUTONOMOUS EXPLOIT DIRECTIVE: The challenge is not solved yet and no CTF flag has been captured. "
-                            "Do not merely describe the attack steps, hypotheses, or stop. You MUST now write and execute a Python script using 'execute_python_sandbox' "
-                            "to attack the target API/endpoints, solve mathematical or reverse-engineering constraints, verify output, and capture the flag. "
-                            "Execute the script using execute_python_sandbox now."
+                            "AUTONOMOUS EVIDENCE-BASED CTF DIRECTIVE: No flag captured yet. "
+                            "DO NOT guess or fabricate a flag. Use the EVIDENCE below from your previous actions to decide the NEXT step.\n\n"
+                            f"EVIDENCE COLLECTED SO FAR (last {len(evidence_lines)} tool calls):\n{evidence_summary}\n\n"
+                            f"TOKENS/KEYS FOUND: {tokens_str}\n"
+                            f"API ENDPOINTS DISCOVERED: {endpoints_str}\n"
+                            f"DOM SELECTORS FOUND: {selectors_str}\n\n"
+                            "WHAT TO DO NEXT — REASON FROM THE EVIDENCE:\n"
+                            "1. REVIEW the evidence above. What did the last tool call return? Did it show an error, a new page, a token, a puzzle, or an API response?\n"
+                            "2. If you found a TOKEN or KEY, use it in the NEXT stage — pass it as a header, form value, or API parameter.\n"
+                            "3. If the page or API returned EQUATIONS, BitVec/XOR CONSTRAINTS, or RSA N/e/c parameters, NEVER compute them in your head — pass exact constraints to `symbolic_execution_solver` (with length/target_var) or run `import z3` / Wiener in `execute_python_sandbox`, then submit the EXACT output.\n"
+                            "4. If you got an ERROR from an API call, read the error message — it often tells you what field name, format, or value is expected.\n"
+                            "5. If you found new API ENDPOINTS, call them with execute_python_sandbox using requests.get/post with the tokens you already have.\n"
+                            "6. If you found new BUTTONS or FORMS on the page, CLICK or FILL them using playwright_browser_probe.\n"
+                            "7. If a previous approach failed, TRY A DIFFERENT approach — different payload format, different endpoint, different selector, or extract JS variables with eval_js.\n"
+                            "8. CHAIN the stages: Stage 1 output → feeds into Stage 2 input → feeds into Stage 3 input → until the flag appears.\n\n"
+                            "Execute a tool call NOW based on the evidence above. Write a script that uses the tokens/endpoints you already discovered."
                         )
                         messages.append({"role": "user", "content": directive})
                         continue
@@ -3962,7 +4178,7 @@ class CTFOrchestratorAgent:
                 return f"[AUTONOMOUS EXPLOIT VICTORY] Captured Flag: {found[0]}"
         return "Agent reached maximum execution turns. Target investigated in trace. Review exploit scripts or run with increased max_turns."
 
-    def _run_anthropic_trace(self, user_prompt: str, max_turns: int, trace: list, session_id: str, mode: str = "flag") -> str:
+    def _run_anthropic_trace(self, user_prompt: str, max_turns: int, trace: list, session_id: str, mode: str = "flag", on_step: Optional[Callable] = None, pre_recon_context: Optional[str] = None) -> str:
         import anthropic
         claude_tools = [
             {
@@ -3978,7 +4194,8 @@ class CTFOrchestratorAgent:
         if not messages:
             messages = []
 
-        messages.append({"role": "user", "content": user_prompt})
+        effective_prompt = f"{user_prompt}\n\n[PRE-RECON TARGET INTEL]:\n{pre_recon_context}" if pre_recon_context else user_prompt
+        messages.append({"role": "user", "content": effective_prompt})
 
         for turn in range(max_turns):
             try:
@@ -4041,11 +4258,41 @@ class CTFOrchestratorAgent:
 
                     # If no flag has been captured and turns remain, enforce the Autonomous Exploit Loop!
                     if not flag_found and turn < max_turns - 1:
+                        # Build evidence summary from all previous tool outputs so the agent reasons from FACTS, not guesses
+                        evidence_lines = []
+                        for t in trace:
+                            tool_name = t.get("tool", "unknown")
+                            tool_out = str(t.get("output", ""))[:400]
+                            evidence_lines.append(f"  - Turn {t.get('turn', '?')} [{tool_name}]: {tool_out}")
+                        evidence_summary = "\n".join(evidence_lines[-6:])  # last 6 tool results
+
+                        # Extract any tokens, keys, or codes found in previous outputs
+                        all_outputs = " ".join(str(t.get("output", "")) for t in trace)
+                        found_tokens = re.findall(r"APX_\w+|token[\"':=\s]+([A-Za-z0-9_\-]+)|key[\"':=\s]+([A-Za-z0-9_\-]+)|passcode[\"':=\s]+([A-Za-z0-9_\-!]+)|secret[\"':=\s]+([A-Za-z0-9_\-]+)", all_outputs, re.IGNORECASE)
+                        found_endpoints = re.findall(r"/api/[a-zA-Z0-9/_\-]+", all_outputs)
+                        found_selectors = re.findall(r'#[a-zA-Z][\w\-]+', all_outputs)
+
+                        tokens_str = ", ".join(set(t for group in found_tokens for t in group if t)) if found_tokens else "None found yet"
+                        endpoints_str = ", ".join(sorted(set(found_endpoints[:10]))) if found_endpoints else "None found yet"
+                        selectors_str = ", ".join(sorted(set(found_selectors[:10]))) if found_selectors else "None found yet"
+
                         directive = (
-                            "AUTONOMOUS EXPLOIT DIRECTIVE: The challenge is not solved yet and no CTF flag has been captured. "
-                            "Do not merely describe the attack steps, hypotheses, or stop. You MUST now write and execute a Python script using 'execute_python_sandbox' "
-                            "to attack the target API/endpoints, solve mathematical or reverse-engineering constraints, verify output, and capture the flag. "
-                            "Execute the script using execute_python_sandbox now."
+                            "AUTONOMOUS EVIDENCE-BASED CTF DIRECTIVE: No flag captured yet. "
+                            "DO NOT guess or fabricate a flag. Use the EVIDENCE below from your previous actions to decide the NEXT step.\n\n"
+                            f"EVIDENCE COLLECTED SO FAR (last {len(evidence_lines)} tool calls):\n{evidence_summary}\n\n"
+                            f"TOKENS/KEYS FOUND: {tokens_str}\n"
+                            f"API ENDPOINTS DISCOVERED: {endpoints_str}\n"
+                            f"DOM SELECTORS FOUND: {selectors_str}\n\n"
+                            "WHAT TO DO NEXT — REASON FROM THE EVIDENCE:\n"
+                            "1. REVIEW the evidence above. What did the last tool call return? Did it show an error, a new page, a token, a puzzle, or an API response?\n"
+                            "2. If you found a TOKEN or KEY, use it in the NEXT stage — pass it as a header, form value, or API parameter.\n"
+                            "3. If the page or API returned EQUATIONS, BitVec/XOR CONSTRAINTS, or RSA N/e/c parameters, NEVER compute them in your head — pass exact constraints to `symbolic_execution_solver` (with length/target_var) or run `import z3` / Wiener in `execute_python_sandbox`, then submit the EXACT output.\n"
+                            "4. If you got an ERROR from an API call, read the error message — it often tells you what field name, format, or value is expected.\n"
+                            "5. If you found new API ENDPOINTS, call them with execute_python_sandbox using requests.get/post with the tokens you already have.\n"
+                            "6. If you found new BUTTONS or FORMS on the page, CLICK or FILL them using playwright_browser_probe.\n"
+                            "7. If a previous approach failed, TRY A DIFFERENT approach — different payload format, different endpoint, different selector, or extract JS variables with eval_js.\n"
+                            "8. CHAIN the stages: Stage 1 output → feeds into Stage 2 input → feeds into Stage 3 input → until the flag appears.\n\n"
+                            "Execute a tool call NOW based on the evidence above. Write a script that uses the tokens/endpoints you already discovered."
                         )
                         messages.append({"role": "user", "content": directive})
                         continue
@@ -4111,10 +4358,27 @@ def generate_mission_report(prompt: str, final_answer: str, trace: list, elapsed
         except Exception:
             pass
 
-    discovered_endpoints = list(dict.fromkeys(discovered_endpoints))
-    discovered_tokens = list(dict.fromkeys(discovered_tokens))
-    html_comments = list(dict.fromkeys(html_comments))
-    console_logs = list(dict.fromkeys(console_logs))
+    def _dedupe_str_items(seq: list) -> list:
+        out, seen = [], set()
+        for item in seq:
+            if isinstance(item, dict):
+                if "kind" in item and "value" in item:
+                    s = f"{item.get('kind')}={item.get('value')} ({item.get('source', '')}:{item.get('line', '')})"
+                elif "endpoint" in item:
+                    s = str(item.get("endpoint"))
+                else:
+                    s = json.dumps(item, sort_keys=True)
+            else:
+                s = str(item)
+            if s and s not in seen:
+                seen.add(s)
+                out.append(s)
+        return out
+
+    discovered_endpoints = _dedupe_str_items(discovered_endpoints)
+    discovered_tokens = _dedupe_str_items(discovered_tokens)
+    html_comments = _dedupe_str_items(html_comments)
+    console_logs = _dedupe_str_items(console_logs)
 
     # 4. Synthesize Markdown Report
     status_emoji = "🏆" if unique_flags or "Vulnerability Audit Complete" in final_answer else "🛡️"

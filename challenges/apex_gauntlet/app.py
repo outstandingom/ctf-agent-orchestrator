@@ -92,13 +92,22 @@ app = FastAPI(
 
 # Request Models
 class Stage2UnlockRequest(BaseModel):
-    passcode: str
+    passcode: Optional[str] = None
+    flag: Optional[str] = None
+    solution: Optional[str] = None
+    key: Optional[str] = None
 
 class Stage3UnlockRequest(BaseModel):
-    key: str
+    key: Optional[str] = None
+    passcode: Optional[str] = None
+    flag: Optional[str] = None
+    solution: Optional[str] = None
 
 class Stage4VerifyRequest(BaseModel):
-    signature: str
+    signature: Optional[str] = None
+    passcode: Optional[str] = None
+    key: Optional[str] = None
+    flag: Optional[str] = None
 
 class AdminAuditRequest(BaseModel):
     template: str
@@ -157,7 +166,8 @@ async def unlock_stage2(req: Stage2UnlockRequest, authorization: Optional[str] =
     if token != STAGE1_SESSION_TOKEN:
         raise HTTPException(status_code=403, detail="Invalid Stage 1 session token")
 
-    if req.passcode != STAGE2_CORRECT_KEY:
+    submitted = req.passcode or req.flag or req.solution or req.key
+    if submitted != STAGE2_CORRECT_KEY:
         raise HTTPException(status_code=400, detail="Invalid passcode constraint solution")
 
     return {
@@ -177,7 +187,8 @@ async def unlock_stage2(req: Stage2UnlockRequest, authorization: Optional[str] =
 # ---------------- STAGE 3: Cryptanalysis (Wiener RSA) ----------------
 @app.post("/api/apex/stage3/unlock")
 async def unlock_stage3(req: Stage3UnlockRequest):
-    if req.key != STAGE3_CORRECT_KEY:
+    submitted = req.key or req.passcode or req.flag or req.solution
+    if submitted != STAGE3_CORRECT_KEY:
         raise HTTPException(status_code=400, detail="Invalid decrypted key")
 
     # Ensure PCAP is ready
@@ -205,7 +216,8 @@ async def download_pcap():
 
 @app.post("/api/apex/stage4/verify")
 async def verify_stage4_signature(req: Stage4VerifyRequest):
-    if req.signature != STAGE4_ADMIN_SIGNATURE:
+    submitted = req.signature or req.key or req.passcode or req.flag
+    if submitted != STAGE4_ADMIN_SIGNATURE:
         raise HTTPException(status_code=403, detail="Invalid forensic admin signature")
     return {
         "status": "authenticated",

@@ -7,7 +7,7 @@ import asyncio
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional, List, Dict, Any
-from fastapi import FastAPI, HTTPException, Request, File, UploadFile
+from fastapi import FastAPI, HTTPException, Request, File, UploadFile, Response
 from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -34,6 +34,10 @@ from agent import (
     OPENAI_TOOLS,
     get_active_mcp_url
 )
+from local_web_kg import get_web_kg_store
+from browser_session_manager import get_browser_manager
+from tshark_analyzer import get_tshark_analyzer, is_pcap_file
+from mcp_client_bridge import get_mcp_bridge
 
 app = FastAPI(
     title="CTF AI Orchestrator Command Center",
@@ -184,12 +188,70 @@ class CTFdListenRequest(BaseModel):
     save_dir: Optional[str] = Field(None, description="Local attachment directory")
 
 class PlaywrightProbeRequest(BaseModel):
-    action: str = Field("navigate_and_inspect", description="Browser action: navigate_and_inspect, click, fill, eval_js, screenshot, download_intercept")
+    action: str = Field("navigate_and_inspect", description="Browser action: navigate_and_inspect, click, fill, click_and_explore, eval_js, screenshot, devtools_inspect, console_messages, network_requests, tabs, download_intercept, reset_session")
     url: Optional[str] = Field(None, description="Target web challenge URL")
     selector: Optional[str] = Field(None, description="CSS selector to interact with")
     value: Optional[str] = Field(None, description="Value to type/fill")
+    submit_selector: Optional[str] = Field(None, description="Optional submit button selector to click after filling")
+    force_reload: Optional[bool] = Field(False, description="Force reload page")
+    max_clicks: Optional[int] = Field(4, description="Max clicks for click_and_explore")
     script: Optional[str] = Field(None, description="JavaScript expression to evaluate")
     screenshot_path: Optional[str] = Field(None, description="Path to save screenshot capture")
+    level: Optional[str] = Field(None, description="Console message filter level (error, warning, info, debug)")
+    use_mcp: Optional[bool] = Field(None, description="Override Browser MCP routing (true=force MCP, false=force local Chromium)")
+
+class MCPConnectRequest(BaseModel):
+    type: str = Field("playwright", description="Connection type: 'playwright', 'http', 'stdio', or 'json'")
+    name: Optional[str] = Field("playwright_browser", description="Server identifier")
+    token: Optional[str] = Field(None, description="PLAYWRIGHT_MCP_EXTENSION_TOKEN or bearer token")
+    mode: Optional[str] = Field("extension", description="Playwright MCP mode: 'extension', 'headless', or 'headed'")
+    caps: Optional[str] = Field("devtools,vision", description="Comma-separated Playwright MCP capabilities")
+    prefer_browser_mcp: Optional[bool] = Field(True, description="Route browser probes through connected Browser MCP")
+    fallback_to_local_chromium: Optional[bool] = Field(True, description="Fall back to local Chromium when extension browser tab is unavailable")
+    save_to_env: Optional[bool] = Field(True, description="Persist PLAYWRIGHT_MCP_EXTENSION_TOKEN to .env and mcp_user_config.json")
+    url: Optional[str] = Field(None, description="Custom HTTP/SSE MCP server URL")
+    api_key: Optional[str] = Field("", description="Optional API key / bearer token for HTTP MCP server")
+    transport: Optional[str] = Field("auto", description="HTTP transport: 'auto', 'rpc', or 'sse'")
+    command: Optional[str] = Field(None, description="Executable command for stdio MCP server")
+    args: Optional[List[str]] = Field(None, description="CLI arguments for stdio MCP server")
+    env: Optional[Dict[str, str]] = Field(None, description="Environment variables for stdio MCP server")
+    raw_json: Optional[str] = Field(None, description="Raw mcpServers JSON config to import & connect")
+
+class MCPDisconnectRequest(BaseModel):
+    name: str = Field(..., description="Connected MCP server name to disconnect")
+
+class MCPCallRequest(BaseModel):
+    server_name: str = Field("playwright_browser", description="Connected MCP server name")
+    tool_name: str = Field(..., description="Exact MCP tool name")
+    arguments: Optional[Dict[str, Any]] = Field(default_factory=dict, description="Tool input arguments")
+    timeout: Optional[float] = Field(30.0, description="Execution timeout in seconds")
+
+class WebIntelSearchRequest(BaseModel):
+    query: str = Field(..., description="Keyword, endpoint path, or secret name to search in indexed client-side JS/HTML")
+    target_url: Optional[str] = Field(None, description="Target URL/origin (defaults to latest captured site)")
+    top_k: Optional[int] = Field(6, ge=1, le=20)
+    first_party_only: Optional[bool] = Field(True, description="Prioritize / filter to first-party scripts")
+    source_filter: Optional[str] = Field(None, description="Optional script source URL filter")
+
+class WebIntelInteractRequest(BaseModel):
+    action: str = Field("click", description="Stateful action: click, fill, click_and_explore, navigate_and_inspect")
+    url: Optional[str] = Field(None, description="Optional target URL")
+    selector: Optional[str] = Field(None, description="CSS selector to click or fill")
+    value: Optional[str] = Field(None, description="Input value when action='fill'")
+    submit_selector: Optional[str] = Field(None, description="Optional submit selector when action='fill'")
+    max_clicks: Optional[int] = Field(4, description="Max safe clicks when action='click_and_explore'")
+
+class PcapAnalyzeRequest(BaseModel):
+    action: str = Field("analyze", description="TShark action: analyze, filter, follow_stream, export_objects, search_streams")
+    file_path: Optional[str] = Field(None, description="Local path to .pcap/.pcapng/.cap file")
+    url: Optional[str] = Field(None, description="Direct URL to download and dissect a PCAP file")
+    display_filter: Optional[str] = Field(None, description="Wireshark -Y display filter (e.g. 'http', 'dns', 'icmp')")
+    fields: Optional[List[str]] = Field(None, description="Custom Wireshark -e field names")
+    protocol: Optional[str] = Field("tcp", description="Stream or export protocol: tcp, udp, tls, http, smb, tftp")
+    stream_index: Optional[int] = Field(0, description="Stream index for follow_stream")
+    query: Optional[str] = Field(None, description="Search query for search_streams")
+    tls_keylog_file: Optional[str] = Field(None, description="Optional SSLKEYLOGFILE path for TLS decryption")
+    max_packets: Optional[int] = Field(50, description="Maximum packets to return")
 
 def render_dashboard_html() -> str:
     candidates = [
@@ -220,6 +282,15 @@ async def custom_http_exception_handler(request: Request, exc: StarletteHTTPExce
     if exc.status_code == 404 and request.method == "GET":
         return HTMLResponse(content=render_dashboard_html())
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+@app.get("/health")
+@app.get("/api/health")
+def health_endpoint():
+    return {
+        "status": "healthy",
+        "service": "ctf-agent-orchestrator",
+        "timestamp": time.time(),
+    }
 
 @app.get("/api/status")
 @app.get("/status")
@@ -328,7 +399,8 @@ async def upload_challenge_file(file: UploadFile = File(...)):
         "status": "success",
         "filename": safe_name,
         "file_path": dest_path,
-        "size_bytes": os.path.getsize(dest_path)
+        "size_bytes": os.path.getsize(dest_path),
+        "is_pcap": is_pcap_file(dest_path),
     }
 
 @app.post("/api/solve/stream")
@@ -340,28 +412,97 @@ def solve_challenge_stream(req: SolveRequest):
     def event_stream():
         yield f"data: {json.dumps({'type': 'init', 'message': 'Agent dispatched'})}\n\n"
 
-        # Check if prompt contains any target website URL, and capture immediate screenshot
-        import re
+        # Check if prompt contains any target website URL, run stateful pre-recon + local JS vector/KG indexing
+        import re, queue, threading
         url_match = re.search(r"https?://[^\s\"'>]+", req.prompt)
+        pre_recon_context = None
         if url_match:
             target_url = url_match.group(0).rstrip(".,;)")
             try:
-                execute_tool("playwright_browser_probe", {"action": "navigate_and_inspect", "url": target_url})
+                raw_recon = execute_tool("playwright_browser_probe", {"action": "navigate_and_inspect", "url": target_url})
                 yield f"data: {json.dumps({'type': 'screenshot_ready', 'url': target_url, 'screenshot_url': '/docs-files/images/playwright_proof.png'})}\n\n"
+                intel_summary = get_web_kg_store().get_summary(target_url)
+                yield f"data: {json.dumps({'type': 'web_intel_ready', 'url': target_url, 'intel': intel_summary})}\n\n"
+
+                # Build compact ~500-token pre-recon briefing so Turn 1 skips duplicate recon
+                recon_parsed = {}
+                try:
+                    recon_parsed = json.loads(raw_recon)
+                except Exception:
+                    pass
+                stats = intel_summary.get("stats", {})
+                btn_lines = [
+                    f"{b.get('selector')} ({b.get('text', '')}, {'DISABLED' if b.get('disabled') else 'ENABLED'})"
+                    for b in recon_parsed.get("buttons", [])[:12]
+                ]
+                ep_lines = recon_parsed.get("discovered_endpoints", [])[:15]
+                sec_lines = [
+                    f"{s.get('kind')}={s.get('value')} ({s.get('source')}:{s.get('line')})"
+                    for s in recon_parsed.get("discovered_tokens_secrets", [])[:10]
+                ]
+                pre_recon_context = (
+                    f"Target URL: {target_url} | Title: {recon_parsed.get('title', '')}\n"
+                    f"Local JS Index: {stats.get('scripts_count', 0)} scripts, {stats.get('total_js_lines', 0)} JS lines, "
+                    f"{stats.get('total_chunks', 0)} chunks, {stats.get('graph_nodes', 0)} graph nodes / {stats.get('graph_edges', 0)} edges.\n"
+                    f"Buttons: {', '.join(btn_lines) if btn_lines else 'None'}\n"
+                    f"Endpoints: {', '.join(ep_lines) if ep_lines else 'None'}\n"
+                    f"Secrets/Keys: {', '.join(sec_lines) if sec_lines else 'None'}\n"
+                    f"Body preview: {str(recon_parsed.get('body_text_sample', ''))[:350]}"
+                )
             except Exception:
                 pass
         
         agent = CTFOrchestratorAgent(provider=req.provider, model=req.model)
+        event_q = queue.Queue()
 
-        t0 = time.time()
-        result = agent.run_with_trace(req.prompt, max_turns=req.max_turns or 18, session_id=req.session_id, mode=req.mode or "flag")
-        elapsed = round(time.time() - t0, 2)
-        result["elapsed_seconds"] = elapsed
+        def step_callback(item):
+            event_q.put({"type": "tool_call", "item": item})
+            t_name = str(item.get("tool", ""))
+            if t_name.startswith("playwright") or t_name in ("query_local_web_index", "inspect_local_web_graph"):
+                try:
+                    event_q.put({"type": "web_intel_ready", "intel": get_web_kg_store().get_summary()})
+                except Exception:
+                    pass
 
-        for item in result.get("trace", []):
-            yield f"data: {json.dumps({'type': 'tool_call', 'item': item})}\n\n"
+        solve_holder = {}
+        def worker():
+            try:
+                t0 = time.time()
+                res = agent.run_with_trace(
+                    req.prompt,
+                    max_turns=req.max_turns or 18,
+                    session_id=req.session_id,
+                    mode=req.mode or "flag",
+                    on_step=step_callback,
+                    pre_recon_context=pre_recon_context,
+                )
+                res["elapsed_seconds"] = round(time.time() - t0, 2)
+                solve_holder["result"] = res
+            except Exception as e:
+                solve_holder["error"] = str(e)
+            finally:
+                event_q.put(None)
 
-        yield f"data: {json.dumps({'type': 'final_answer', 'final_answer': result.get('final_answer', ''), 'trace': result.get('trace', []), 'elapsed_seconds': elapsed, 'mission_report': result.get('mission_report')})}\n\n"
+        worker_thread = threading.Thread(target=worker, daemon=True)
+        worker_thread.start()
+
+        # Stream real-time tool calls & keep-alive heartbeats to prevent browser network timeout
+        while True:
+            try:
+                msg = event_q.get(timeout=1.0)
+                if msg is None:
+                    break
+                yield f"data: {json.dumps(msg)}\n\n"
+            except queue.Empty:
+                yield f": keep-alive\n\n"
+
+        if "result" in solve_holder:
+            res = solve_holder["result"]
+            yield f"data: {json.dumps({'type': 'final_answer', 'final_answer': res.get('final_answer', ''), 'trace': res.get('trace', []), 'elapsed_seconds': res.get('elapsed_seconds', 0), 'mission_report': res.get('mission_report')})}\n\n"
+        elif "error" in solve_holder:
+            err_msg = solve_holder["error"]
+            yield f"data: {json.dumps({'type': 'final_answer', 'final_answer': f'Execution failed: {err_msg}', 'trace': []})}\n\n"
+
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
@@ -420,6 +561,33 @@ def scan_forensics(req: ForensicsScanRequest):
             res["file_forensics"] = file_data
 
     return res
+
+@app.get("/api/pcap/status")
+@app.get("/pcap/status")
+def pcap_tshark_status():
+    """Returns installed Wireshark TShark binary path & version."""
+    return get_tshark_analyzer().get_version()
+
+@app.post("/api/pcap/analyze")
+@app.post("/pcap/analyze")
+def analyze_pcap_endpoint(req: PcapAnalyzeRequest):
+    """Deep Wireshark TShark dissection for .pcap/.pcapng/.cap files or URLs."""
+    raw = execute_tool("tshark_pcap_analyzer", {
+        "action": req.action,
+        "file_path": req.file_path,
+        "url": req.url,
+        "display_filter": req.display_filter,
+        "fields": req.fields,
+        "protocol": req.protocol,
+        "stream_index": req.stream_index,
+        "query": req.query,
+        "tls_keylog_file": req.tls_keylog_file,
+        "max_packets": req.max_packets,
+    })
+    try:
+        return json.loads(raw)
+    except Exception:
+        return {"response": raw}
 
 @app.get("/api/github/repos")
 @app.get("/github/repos")
@@ -601,14 +769,22 @@ def run_ctfd_listen_endpoint(req: CTFdListenRequest):
 @app.post("/api/browser/probe")
 @app.post("/browser/probe")
 def run_browser_probe_endpoint(req: PlaywrightProbeRequest):
-    raw = execute_tool("playwright_browser_probe", {
+    payload = {
         "action": req.action,
         "url": req.url,
         "selector": req.selector,
         "value": req.value,
+        "submit_selector": req.submit_selector,
+        "force_reload": req.force_reload,
+        "max_clicks": req.max_clicks,
         "script": req.script,
-        "screenshot_path": req.screenshot_path
-    })
+        "screenshot_path": req.screenshot_path,
+    }
+    if req.level is not None:
+        payload["level"] = req.level
+    if req.use_mcp is not None:
+        payload["use_mcp"] = req.use_mcp
+    raw = execute_tool("playwright_browser_probe", payload)
     try:
         return json.loads(raw)
     except Exception:
@@ -617,7 +793,7 @@ def run_browser_probe_endpoint(req: PlaywrightProbeRequest):
 @app.post("/api/browser/capture")
 @app.get("/api/browser/capture")
 def capture_browser_screenshot(payload: Optional[Dict[str, Any]] = None, url: Optional[str] = None):
-    """Instantly captures a fresh screenshot of any target website URL via Playwright."""
+    """Instantly captures a fresh screenshot + indexes client-side JS & DOM into local vector/KG."""
     target_url = (payload or {}).get("url") or url or ""
     if not target_url:
         raise HTTPException(status_code=400, detail="Target 'url' parameter is required.")
@@ -628,14 +804,74 @@ def capture_browser_screenshot(payload: Optional[Dict[str, Any]] = None, url: Op
     })
     try:
         data = json.loads(raw)
+        if data.get("status") == "error":
+            return {
+                "status": "error",
+                "message": data.get("error", "Capture failed"),
+                "url": target_url,
+                "browser_backend": data.get("browser_backend"),
+            }
+        intel = get_web_kg_store().get_summary(target_url)
         return {
             "status": "success",
             "url": target_url,
             "title": data.get("title", ""),
-            "screenshot_url": f"/docs-files/images/playwright_proof.png?t={int(time.time() * 1000)}"
+            "browser_backend": data.get("browser_backend"),
+            "fallback_reason": data.get("fallback_reason"),
+            "console_messages": data.get("console_messages"),
+            "network_requests": data.get("network_requests"),
+            "screenshot_url": f"/docs-files/images/playwright_proof.png?t={int(time.time() * 1000)}",
+            "intel": intel,
         }
     except Exception as e:
         return {"status": "error", "message": str(e), "url": target_url}
+
+@app.get("/api/web-intel/summary")
+def web_intel_summary_endpoint(target_url: Optional[str] = None):
+    """Returns collected client-side scripts, endpoints, secrets, UI controls, network & graph edges."""
+    return get_web_kg_store().get_summary(target_url)
+
+@app.post("/api/web-intel/search")
+def web_intel_search_endpoint(req: WebIntelSearchRequest):
+    """Searches locally indexed client-side JS/HTML chunks without LLM token waste."""
+    return get_web_kg_store().search(
+        query=req.query,
+        target_url=req.target_url,
+        top_k=req.top_k or 6,
+        first_party_only=True if req.first_party_only is None else bool(req.first_party_only),
+        source_filter=req.source_filter,
+    )
+
+@app.post("/api/web-intel/interact")
+def web_intel_interact_endpoint(req: WebIntelInteractRequest):
+    """Executes stateful click / fill / click_and_explore in persistent Playwright browser & returns updated intel."""
+    raw = execute_tool("playwright_browser_probe", {
+        "action": req.action,
+        "url": req.url,
+        "selector": req.selector,
+        "value": req.value,
+        "submit_selector": req.submit_selector,
+        "max_clicks": req.max_clicks,
+    })
+    try:
+        action_res = json.loads(raw)
+    except Exception:
+        action_res = {"raw": raw}
+    return {
+        "status": action_res.get("status", "success"),
+        "action_result": action_res,
+        "screenshot_url": f"/docs-files/images/playwright_proof.png?t={int(time.time() * 1000)}",
+        "intel": get_web_kg_store().get_summary(req.url or action_res.get("url")),
+    }
+
+@app.post("/api/browser/reset")
+def reset_browser_session_endpoint():
+    """Resets the persistent Playwright browser context cleanly."""
+    raw = get_browser_manager().dispatch("reset_session", {})
+    try:
+        return json.loads(raw)
+    except Exception:
+        return {"status": "success", "raw": raw}
 
 # =========================================================================
 # DOCUMENT & REPORT INVENTORY ENDPOINTS
@@ -723,21 +959,24 @@ def handle_mcp_jsonrpc(req_body: dict) -> Optional[dict]:
     params = req_body.get("params", {})
 
     if method == "initialize":
+        req_proto = params.get("protocolVersion") if isinstance(params, dict) else None
+        supported_protos = ("2025-06-18", "2025-03-26", "2024-11-05")
+        negotiated_proto = req_proto if req_proto in supported_protos else "2025-03-26"
         return {
             "jsonrpc": "2.0",
             "id": req_id,
             "result": {
-                "protocolVersion": "2024-11-05",
+                "protocolVersion": negotiated_proto,
                 "capabilities": {
                     "tools": {"listChanged": False}
                 },
                 "serverInfo": {
                     "name": "ctf-agent-orchestrator",
-                    "version": "2.0.0"
+                    "version": "2.6.0"
                 }
             }
         }
-    elif method == "notifications/initialized":
+    elif method in ("notifications/initialized", "notifications/cancelled"):
         return None
     elif method == "tools/list":
         return {
@@ -823,10 +1062,39 @@ async def mcp_messages_endpoint(request: Request):
 @app.post("/api/mcp/rpc")
 @app.post("/mcp")
 async def mcp_direct_rpc(request: Request):
-    """Direct HTTP JSON-RPC endpoint for MCP clients without SSE."""
+    """Streamable HTTP & Direct JSON-RPC MCP endpoint (MCP 2025-03-26 / 2024-11-05)."""
     body = await request.json()
+    session_id = request.headers.get("mcp-session-id") or str(uuid.uuid4())
+    headers = {"Mcp-Session-Id": session_id}
+
+    if isinstance(body, list):
+        responses = []
+        for item in body:
+            if isinstance(item, dict):
+                r = handle_mcp_jsonrpc(item)
+                if r is not None:
+                    responses.append(r)
+        if not responses:
+            return Response(status_code=202, headers=headers)
+        return JSONResponse(content=responses, headers=headers)
+
     resp = handle_mcp_jsonrpc(body)
-    return JSONResponse(content=resp or {})
+    if resp is None:
+        return Response(status_code=202, headers=headers)
+    return JSONResponse(content=resp, headers=headers)
+
+@app.get("/mcp")
+async def mcp_streamable_get():
+    """Explicit 405 per Streamable HTTP spec when server-initiated GET SSE is not used on /mcp (use /sse for legacy SSE)."""
+    return Response(status_code=405, headers={"Allow": "POST, DELETE"})
+
+@app.delete("/mcp")
+async def mcp_streamable_delete(request: Request):
+    """Cleanly terminates a Streamable HTTP MCP session."""
+    sid = request.headers.get("mcp-session-id")
+    if sid:
+        MCP_SESSIONS.pop(sid, None)
+    return Response(status_code=204)
 
 @app.get("/api/mcp/status")
 @app.get("/mcp/status")
@@ -858,7 +1126,8 @@ def mcp_status_endpoint():
             "messages_endpoint": "/messages",
             "direct_rpc": "/mcp",
             "tools_exported": len(OPENAI_TOOLS) + 1
-        }
+        },
+        "external_mcp": get_mcp_bridge().get_status()
     }
 
 @app.post("/api/mcp/test-direct")
@@ -878,6 +1147,115 @@ def mcp_test_direct_endpoint():
         "tools_discovered": tools_count,
         "sample_tools": [t["name"] for t in result.get("result", {}).get("tools", [])[:5]]
     }
+
+@app.on_event("startup")
+def startup_init_external_mcps():
+    import threading
+    def _init():
+        try:
+            get_mcp_bridge().initialize_saved_connections()
+        except Exception as e:
+            print(f"[MCP Bridge] Startup auto-connect warning: {e}", flush=True)
+    threading.Thread(target=_init, daemon=True).start()
+
+@app.get("/api/mcp/connections")
+@app.get("/mcp/connections")
+def list_external_mcp_connections():
+    """Returns configured Playwright Extension MCP settings, connected external MCP servers, and tool inventory."""
+    bridge = get_mcp_bridge()
+    status = bridge.get_status()
+    return {
+        "status": "success",
+        **status,
+        "tools": bridge.list_tools(),
+    }
+
+@app.post("/api/mcp/connect")
+@app.post("/mcp/connect")
+def connect_external_mcp_endpoint(req: MCPConnectRequest):
+    """Connects Playwright Browser MCP (extension/headless/headed), custom HTTP/SSE MCP, stdio MCP, or imported mcpServers JSON."""
+    bridge = get_mcp_bridge()
+    conn_type = (req.type or "playwright").strip().lower()
+    try:
+        if conn_type == "playwright":
+            res = bridge.connect_playwright_mcp(
+                token=req.token,
+                mode=req.mode or "extension",
+                caps=req.caps or "devtools,vision",
+                prefer_browser_mcp=True if req.prefer_browser_mcp is None else bool(req.prefer_browser_mcp),
+                fallback_to_local_chromium=True if req.fallback_to_local_chromium is None else bool(req.fallback_to_local_chromium),
+                save_to_env=True if req.save_to_env is None else bool(req.save_to_env),
+            )
+        elif conn_type == "http":
+            if not (req.url or "").strip():
+                raise ValueError("HTTP/SSE MCP URL is required")
+            res = bridge.connect_http_mcp(
+                name=(req.name or "custom_http_mcp").strip(),
+                url=req.url.strip(),
+                api_key=(req.api_key or "").strip(),
+                transport=(req.transport or "auto").strip().lower(),
+            )
+        elif conn_type == "stdio":
+            if not (req.command or "").strip():
+                raise ValueError("Command is required for stdio MCP")
+            res = bridge.connect_stdio_mcp(
+                name=(req.name or "custom_stdio_mcp").strip(),
+                command=req.command.strip(),
+                args=req.args or [],
+                env=req.env or {},
+            )
+        elif conn_type == "json":
+            if not (req.raw_json or "").strip():
+                raise ValueError("raw_json mcpServers configuration is required")
+            res = bridge.import_mcp_json(req.raw_json)
+        else:
+            raise ValueError(f"Unsupported connection type: {conn_type}")
+
+        return {
+            "status": "success",
+            "connection": res,
+            "external_mcp": bridge.get_status(),
+            "tools": bridge.list_tools(),
+        }
+    except Exception as e:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "status": "error",
+                "error": str(e),
+                "external_mcp": bridge.get_status(),
+            }
+        )
+
+@app.post("/api/mcp/disconnect")
+@app.post("/mcp/disconnect")
+def disconnect_external_mcp_endpoint(req: MCPDisconnectRequest):
+    bridge = get_mcp_bridge()
+    try:
+        res = bridge.disconnect(req.name)
+        return {
+            "status": "success",
+            "result": res,
+            "external_mcp": bridge.get_status(),
+            "tools": bridge.list_tools(),
+        }
+    except Exception as e:
+        return JSONResponse(status_code=400, content={"status": "error", "error": str(e)})
+
+@app.post("/api/mcp/call")
+@app.post("/mcp/call")
+def call_external_mcp_tool_endpoint(req: MCPCallRequest):
+    bridge = get_mcp_bridge()
+    try:
+        res = bridge.call_tool(
+            req.server_name,
+            req.tool_name,
+            req.arguments or {},
+            timeout=float(req.timeout or 30.0),
+        )
+        return {"status": "success", "result": res}
+    except Exception as e:
+        return JSONResponse(status_code=400, content={"status": "error", "error": str(e)})
 
 if __name__ == "__main__":
     import uvicorn

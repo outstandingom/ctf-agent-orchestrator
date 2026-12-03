@@ -1,4 +1,9 @@
 .env
+mcp_user_config.json
+.playwright-mcp/
+local_web_kg_data/
+tshark_objects/
+docs/audit_report_*.md
 __pycache__/
 *.pyc
 *.log

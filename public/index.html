@@ -85,7 +85,7 @@
             v2.2 Autopilot
           </span>
         </h1>
-        <p class="text-xs text-slate-400">Direct MCP Protocol • Playwright Browser • 28 Autonomous Solvers</p>
+        <p class="text-xs text-slate-400">Direct MCP Protocol • Playwright Browser • 35 Autonomous Solvers + TShark</p>
       </div>
     </div>
 
@@ -98,11 +98,11 @@
         <span id="stat-mcp" class="text-emerald-400 font-mono">Active (:8080/sse)</span>
       </div>
 
-      <!-- Playwright Browser -->
+      <!-- Playwright Browser / MCP Mode -->
       <div class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-slate-300">
         <span class="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></span>
         <span class="font-medium">Browser:</span>
-        <span class="text-cyan-400 font-mono">Playwright Chromium</span>
+        <span id="stat-browser-mode" class="text-cyan-400 font-mono">Playwright Chromium</span>
       </div>
 
       <!-- Strix & REA Engines -->
@@ -123,7 +123,8 @@
       <div class="flex items-center gap-1.5 pl-2 border-l border-slate-800">
         <label for="provider-select" class="text-slate-400 text-xs font-semibold">LLM Engine:</label>
         <select id="provider-select" class="bg-slate-900 border border-slate-700 text-white text-xs rounded-lg px-2.5 py-1.5 focus:border-cyan-500 focus:outline-none font-medium">
-          <option value="deepseek" selected>🚀 DeepSeek V3 (OpenRouter — High Throughput)</option>
+          <option value="openrouter" selected>🚀 OpenRouter Free (Fast &amp; Unlimited)</option>
+          <option value="deepseek">🤖 DeepSeek V3 (OpenRouter)</option>
           <option value="groq">⚡ Groq (Qwen 27B LPU)</option>
           <option value="anthropic">🧠 Anthropic Claude 3.5</option>
         </select>
@@ -318,40 +319,144 @@
         </div>
       </div>
 
-      <!-- DEVTOOLS RECON & FRONTEND CODE REVERSE ENGINEERING PANEL -->
-      <div id="devtools-recon-panel" class="hidden glass-card rounded-2xl p-4 border border-cyan-800/40">
-        <div class="flex items-center justify-between mb-3">
+      <!-- COLLECTED TARGET INTELLIGENCE & LOCAL JS VECTOR / KNOWLEDGE GRAPH -->
+      <div id="devtools-recon-panel" class="hidden glass-card rounded-2xl p-5 border border-cyan-800/40 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-base">🧠</span>
+            <span class="text-xs font-bold text-cyan-300 uppercase tracking-wider">Collected Target Intelligence &amp; Local JS Vector / Knowledge Graph</span>
+            <span id="recon-summary-badge" class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800">0 scripts indexed</span>
+          </div>
           <div class="flex items-center gap-2">
-            <span class="text-base">🔬</span>
-            <span class="text-xs font-bold text-cyan-300 uppercase tracking-wider">DevTools Frontend Reverse Engineering & API Recon</span>
+            <button type="button" onclick="runDevToolsInspect()" id="btn-devtools-inspect" class="text-xs px-3 py-1.5 bg-purple-950 hover:bg-purple-900 border border-purple-700 text-purple-300 rounded-lg font-mono font-semibold flex items-center gap-1 transition">
+              <span>🛠️</span> DevTools Inspect
+            </button>
+            <button type="button" onclick="exploreTargetUI()" id="btn-explore-ui" class="text-xs px-3 py-1.5 bg-emerald-950 hover:bg-emerald-900 border border-emerald-700 text-emerald-300 rounded-lg font-mono font-semibold flex items-center gap-1 transition">
+              <span>⚡</span> Auto-Explore UI
+            </button>
+            <button type="button" onclick="fetchWebIntelSummary()" class="text-xs px-3 py-1.5 bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300 rounded-lg font-mono flex items-center gap-1 transition">
+              <span>🔄</span> Refresh Intel
+            </button>
           </div>
-          <span id="recon-summary-badge" class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800">0 endpoints mapped</span>
         </div>
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs font-mono">
-          <!-- Discovered API Endpoints -->
+
+        <!-- LIVE METRICS BAR -->
+        <div id="intel-stats-bar" class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-[11px] font-mono">
+          <div class="bg-slate-950/90 border border-slate-800 rounded-lg px-2.5 py-1.5">
+            <div class="text-[10px] text-slate-500">Scripts</div>
+            <div id="stat-intel-scripts" class="text-cyan-300 font-bold">0</div>
+          </div>
+          <div class="bg-slate-950/90 border border-slate-800 rounded-lg px-2.5 py-1.5">
+            <div class="text-[10px] text-slate-500">JS Lines Indexed</div>
+            <div id="stat-intel-lines" class="text-emerald-300 font-bold">0</div>
+          </div>
+          <div class="bg-slate-950/90 border border-slate-800 rounded-lg px-2.5 py-1.5">
+            <div class="text-[10px] text-slate-500">Vector Chunks</div>
+            <div id="stat-intel-chunks" class="text-violet-300 font-bold">0</div>
+          </div>
+          <div class="bg-slate-950/90 border border-slate-800 rounded-lg px-2.5 py-1.5">
+            <div class="text-[10px] text-slate-500">Graph Nodes/Edges</div>
+            <div id="stat-intel-graph" class="text-amber-300 font-bold">0 / 0</div>
+          </div>
+          <div class="bg-slate-950/90 border border-slate-800 rounded-lg px-2.5 py-1.5">
+            <div class="text-[10px] text-slate-500">Endpoints</div>
+            <div id="stat-intel-endpoints" class="text-cyan-300 font-bold">0</div>
+          </div>
+          <div class="bg-slate-950/90 border border-slate-800 rounded-lg px-2.5 py-1.5">
+            <div class="text-[10px] text-slate-500">Keys / Secrets</div>
+            <div id="stat-intel-secrets" class="text-rose-300 font-bold">0</div>
+          </div>
+          <div class="bg-slate-950/90 border border-slate-800 rounded-lg px-2.5 py-1.5">
+            <div class="text-[10px] text-slate-500">Buttons (Active)</div>
+            <div id="stat-intel-buttons" class="text-emerald-300 font-bold">0 (0)</div>
+          </div>
+        </div>
+
+        <!-- INTEL SUB-TABS -->
+        <div class="flex flex-wrap gap-2 border-b border-slate-800 pb-2 text-xs font-mono">
+          <button type="button" onclick="switchIntelTab('intel-tab-overview')" id="btn-intel-tab-overview" class="intel-tab-btn px-3 py-1.5 rounded-lg bg-cyan-950 text-cyan-300 border border-cyan-700 font-bold">Endpoints &amp; Secrets</button>
+          <button type="button" onclick="switchIntelTab('intel-tab-js')" id="btn-intel-tab-js" class="intel-tab-btn px-3 py-1.5 rounded-lg bg-slate-900 text-slate-400 border border-slate-800 hover:text-white">JS Bundles &amp; Vector Search</button>
+          <button type="button" onclick="switchIntelTab('intel-tab-ui')" id="btn-intel-tab-ui" class="intel-tab-btn px-3 py-1.5 rounded-lg bg-slate-900 text-slate-400 border border-slate-800 hover:text-white">UI Controls &amp; Forms</button>
+          <button type="button" onclick="switchIntelTab('intel-tab-graph')" id="btn-intel-tab-graph" class="intel-tab-btn px-3 py-1.5 rounded-lg bg-slate-900 text-slate-400 border border-slate-800 hover:text-white">Knowledge Graph &amp; Network</button>
+        </div>
+
+        <!-- SUB-TAB 1: OVERVIEW (ENDPOINTS, SECRETS, COMMENTS) -->
+        <div id="intel-tab-overview" class="intel-tab-content grid grid-cols-1 md:grid-cols-3 gap-3 text-xs font-mono">
           <div class="bg-slate-950/80 p-3 rounded-xl border border-slate-800">
-            <div class="text-[11px] font-bold text-cyan-400 mb-1.5 flex items-center gap-1">
-              <span>🌐</span> Discovered Endpoints
-            </div>
-            <div id="recon-endpoints-list" class="space-y-1 text-[11px] text-slate-300 max-h-28 overflow-y-auto">
+            <div class="text-[11px] font-bold text-cyan-400 mb-1.5">🌐 Discovered API Endpoints</div>
+            <div id="recon-endpoints-list" class="space-y-1 text-[11px] text-slate-300 max-h-48 overflow-y-auto">
               <span class="text-slate-600">None extracted yet</span>
             </div>
           </div>
-          <!-- Discovered Tokens / Secrets -->
           <div class="bg-slate-950/80 p-3 rounded-xl border border-slate-800">
-            <div class="text-[11px] font-bold text-emerald-400 mb-1.5 flex items-center gap-1">
-              <span>🔑</span> Tokens / Hidden Secrets
-            </div>
-            <div id="recon-tokens-list" class="space-y-1 text-[11px] text-slate-300 max-h-28 overflow-y-auto">
+            <div class="text-[11px] font-bold text-rose-400 mb-1.5">🔑 Secret / API Key Candidates</div>
+            <div id="recon-tokens-list" class="space-y-1 text-[11px] text-slate-300 max-h-48 overflow-y-auto">
               <span class="text-slate-600">None extracted yet</span>
             </div>
           </div>
-          <!-- Console Logs & Comments -->
           <div class="bg-slate-950/80 p-3 rounded-xl border border-slate-800">
-            <div class="text-[11px] font-bold text-violet-400 mb-1.5 flex items-center gap-1">
-              <span>💬</span> DevTools Console & Comments
+            <div class="text-[11px] font-bold text-violet-400 mb-1.5">💬 HTML Comments &amp; Storage</div>
+            <div id="recon-comments-list" class="space-y-1 text-[11px] text-slate-300 max-h-48 overflow-y-auto">
+              <span class="text-slate-600">No HTML comments</span>
             </div>
-            <div id="recon-console-list" class="space-y-1 text-[11px] text-slate-300 max-h-28 overflow-y-auto">
+          </div>
+        </div>
+
+        <!-- SUB-TAB 2: JS BUNDLES & INTERACTIVE LOCAL VECTOR SEARCH -->
+        <div id="intel-tab-js" class="intel-tab-content hidden grid grid-cols-1 lg:grid-cols-12 gap-3 text-xs font-mono">
+          <div class="lg:col-span-5 bg-slate-950/80 p-3 rounded-xl border border-slate-800 space-y-2">
+            <div class="text-[11px] font-bold text-emerald-400">📜 Fetched Client-Side JS Bundles</div>
+            <div id="intel-scripts-list" class="space-y-1.5 text-[11px] text-slate-300 max-h-56 overflow-y-auto">
+              <span class="text-slate-600">No JS bundles indexed yet</span>
+            </div>
+          </div>
+          <div class="lg:col-span-7 bg-slate-950/80 p-3 rounded-xl border border-slate-800 space-y-2">
+            <div class="text-[11px] font-bold text-cyan-400">🔍 Local Vector DB Code Search (15k–100k+ Lines, 0 LLM Tokens)</div>
+            <div class="flex gap-2">
+              <input id="intel-search-input" type="text" placeholder="Search JS logic (e.g. stage2 unlock, Authorization, apiKey, fetch)..."
+                     onkeydown="if(event.key==='Enter'){searchLocalWebIndex();}"
+                     class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:border-cyan-400 focus:outline-none" />
+              <button type="button" onclick="searchLocalWebIndex()" class="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-bold rounded-lg text-xs">Search</button>
+            </div>
+            <div id="intel-search-results" class="space-y-2 text-[11px] max-h-48 overflow-y-auto">
+              <span class="text-slate-600">Enter any endpoint, key name, or bug concept to query indexed scripts...</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUB-TAB 3: INTERACTIVE UI CONTROLS & FORMS -->
+        <div id="intel-tab-ui" class="intel-tab-content hidden grid grid-cols-1 md:grid-cols-2 gap-3 text-xs font-mono">
+          <div class="bg-slate-950/80 p-3 rounded-xl border border-slate-800">
+            <div class="text-[11px] font-bold text-emerald-400 mb-1.5">🎛️ Live Interactive Buttons (Click Statefully in Browser)</div>
+            <div id="intel-buttons-list" class="space-y-1.5 text-[11px] text-slate-300 max-h-52 overflow-y-auto">
+              <span class="text-slate-600">No buttons detected</span>
+            </div>
+          </div>
+          <div class="bg-slate-950/80 p-3 rounded-xl border border-slate-800">
+            <div class="text-[11px] font-bold text-cyan-400 mb-1.5">📝 Inputs &amp; Forms</div>
+            <div id="intel-inputs-list" class="space-y-1.5 text-[11px] text-slate-300 max-h-52 overflow-y-auto">
+              <span class="text-slate-600">No inputs detected</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUB-TAB 4: KNOWLEDGE GRAPH EDGES, NETWORK & CONSOLE -->
+        <div id="intel-tab-graph" class="intel-tab-content hidden grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs font-mono">
+          <div class="bg-slate-950/80 p-3 rounded-xl border border-slate-800">
+            <div class="text-[11px] font-bold text-amber-400 mb-1.5">🕸️ Knowledge Graph Edges</div>
+            <div id="intel-graph-edges-list" class="space-y-1 text-[11px] text-slate-300 max-h-52 overflow-y-auto">
+              <span class="text-slate-600">No graph edges yet</span>
+            </div>
+          </div>
+          <div class="bg-slate-950/80 p-3 rounded-xl border border-slate-800">
+            <div class="text-[11px] font-bold text-cyan-400 mb-1.5">📡 Captured XHR / Fetch Calls</div>
+            <div id="intel-network-list" class="space-y-1 text-[11px] text-slate-300 max-h-52 overflow-y-auto">
+              <span class="text-slate-600">No network calls captured</span>
+            </div>
+          </div>
+          <div class="bg-slate-950/80 p-3 rounded-xl border border-slate-800">
+            <div class="text-[11px] font-bold text-violet-400 mb-1.5">💬 DevTools Console Logs</div>
+            <div id="recon-console-list" class="space-y-1 text-[11px] text-slate-300 max-h-52 overflow-y-auto">
               <span class="text-slate-600">No console logs</span>
             </div>
           </div>
@@ -432,7 +537,7 @@
                 <span class="font-semibold text-slate-300">Live Browser Preview</span>
                 <span class="text-[10px] text-slate-500">Enter or paste any website URL above to inspect screenshot.</span>
               </div>
-              <div class="absolute bottom-2 left-2 px-2 py-1 bg-black/80 text-[10px] text-cyan-400 font-mono rounded border border-slate-800">
+              <div id="screenshot-backend-badge" class="absolute bottom-2 left-2 px-2 py-1 bg-black/80 text-[10px] text-cyan-400 font-mono rounded border border-slate-800">
                 Headless Chromium Proof
               </div>
             </div>
@@ -449,20 +554,111 @@
             <textarea id="exploit-code-editor" rows="6" readonly class="w-full bg-black/90 border border-slate-800 rounded-xl p-3 text-xs text-emerald-400 font-mono leading-relaxed focus:outline-none select-all" placeholder="# Autonomous Python exploit will appear here automatically..."></textarea>
           </div>
 
-          <!-- Direct MCP Server Info Card -->
-          <div class="glass-card rounded-2xl p-4 border border-purple-900/40 bg-purple-950/10">
-            <div class="flex items-center justify-between mb-2">
+          <!-- External MCP Bridge & Browser DevTools Config Card -->
+          <div id="external-mcp-panel" class="glass-card rounded-2xl p-4 border border-purple-800/50 bg-purple-950/10 space-y-3">
+            <div class="flex items-center justify-between gap-2">
               <h4 class="text-xs font-bold text-purple-300 flex items-center gap-1.5">
-                <span>🌐</span> Direct MCP Protocol Server Active
+                <span>🔌</span> Connect External MCP &amp; Browser DevTools
               </h4>
-              <span class="text-[10px] text-emerald-400 font-mono bg-emerald-950 px-2 py-0.5 rounded border border-emerald-800">29 Tools</span>
+              <span id="ext-mcp-badge" class="text-[10px] text-amber-300 font-mono bg-amber-950/70 px-2 py-0.5 rounded border border-amber-800">0 Connected</span>
             </div>
-            <p class="text-[11px] text-slate-400 leading-normal mb-2">
-              External tools (Claude Desktop, Cursor, CLI) can connect directly to this local AI agent:
-            </p>
-            <div class="bg-black/60 rounded-lg p-2 font-mono text-[11px] text-purple-300 space-y-1">
-              <div>SSE: <span class="text-slate-300">http://127.0.0.1:8080/sse</span></div>
-              <div>RPC: <span class="text-slate-300">http://127.0.0.1:8080/mcp</span></div>
+
+            <!-- Sub-Tab Bar -->
+            <div class="flex flex-wrap gap-1 text-[11px] font-mono border-b border-slate-800 pb-2">
+              <button type="button" onclick="switchMcpPaneTab('mcp-pane-pw')" id="mcp-btn-pw" class="mcp-subtab-btn px-2.5 py-1 rounded bg-purple-950 text-purple-200 border border-purple-700 font-semibold">🎭 Playwright MCP</button>
+              <button type="button" onclick="switchMcpPaneTab('mcp-pane-http')" id="mcp-btn-http" class="mcp-subtab-btn px-2.5 py-1 rounded bg-slate-900 text-slate-400 border border-slate-800 hover:text-white">🌐 URL / SSE</button>
+              <button type="button" onclick="switchMcpPaneTab('mcp-pane-json')" id="mcp-btn-json" class="mcp-subtab-btn px-2.5 py-1 rounded bg-slate-900 text-slate-400 border border-slate-800 hover:text-white">📋 Import JSON</button>
+              <button type="button" onclick="switchMcpPaneTab('mcp-pane-call')" id="mcp-btn-call" class="mcp-subtab-btn px-2.5 py-1 rounded bg-slate-900 text-slate-400 border border-slate-800 hover:text-white">🧪 Test Tool</button>
+            </div>
+
+            <!-- Pane 1: Playwright Browser MCP (Extension Token / Headless DevTools) -->
+            <div id="mcp-pane-pw" class="mcp-subpane space-y-2.5">
+              <div>
+                <label for="mcp-pw-token" class="block text-[10px] font-mono text-slate-400 mb-1">PLAYWRIGHT_MCP_EXTENSION_TOKEN</label>
+                <input id="mcp-pw-token" type="text" placeholder="Paste Playwright MCP Extension Token..." class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-cyan-300 focus:border-purple-500 focus:outline-none" />
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label for="mcp-pw-mode" class="block text-[10px] font-mono text-slate-400 mb-1">Browser Mode</label>
+                  <select id="mcp-pw-mode" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-[11px] font-mono text-slate-200 focus:border-purple-500 focus:outline-none">
+                    <option value="extension">Chrome Extension (--extension)</option>
+                    <option value="headless">Playwright Headless (--headless)</option>
+                    <option value="headed">Playwright Headed Window</option>
+                  </select>
+                </div>
+                <div class="flex flex-col justify-center space-y-1 text-[10px] font-mono text-slate-300 pt-2">
+                  <label class="flex items-center gap-1.5 cursor-pointer">
+                    <input id="mcp-pw-devtools" type="checkbox" checked class="accent-purple-500" /> Enable DevTools + Vision
+                  </label>
+                  <label class="flex items-center gap-1.5 cursor-pointer">
+                    <input id="mcp-pw-prefer" type="checkbox" checked class="accent-cyan-500" /> Route Probes via MCP
+                  </label>
+                  <label class="flex items-center gap-1.5 cursor-pointer">
+                    <input id="mcp-pw-fallback" type="checkbox" checked class="accent-emerald-500" /> Local Chromium Fallback
+                  </label>
+                </div>
+              </div>
+              <div class="flex gap-2">
+                <button type="button" onclick="connectPlaywrightMcp()" id="btn-connect-pw-mcp" class="flex-1 py-1.5 px-3 bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold rounded-lg transition shadow-md shadow-purple-600/20">
+                  🔌 Connect Browser MCP
+                </button>
+                <button type="button" onclick="runDevToolsInspect()" class="py-1.5 px-3 bg-slate-900 hover:bg-slate-800 border border-purple-700/70 text-purple-300 text-xs font-semibold rounded-lg transition">
+                  🛠️ DevTools
+                </button>
+              </div>
+            </div>
+
+            <!-- Pane 2: Custom HTTP / SSE MCP -->
+            <div id="mcp-pane-http" class="mcp-subpane hidden space-y-2">
+              <div class="grid grid-cols-2 gap-2">
+                <input id="mcp-http-name" type="text" value="custom_mcp" placeholder="Server name" class="bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-slate-200 focus:border-purple-500 focus:outline-none" />
+                <select id="mcp-http-transport" class="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-[11px] font-mono text-slate-200 focus:border-purple-500 focus:outline-none">
+                  <option value="auto">Auto (RPC / SSE)</option>
+                  <option value="rpc">Direct JSON-RPC (/mcp)</option>
+                  <option value="sse">SSE Stream (/sse)</option>
+                </select>
+              </div>
+              <input id="mcp-http-url" type="text" placeholder="http://127.0.0.1:3000/sse or https://.../mcp" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-cyan-300 focus:border-purple-500 focus:outline-none" />
+              <input id="mcp-http-key" type="text" placeholder="Optional API Key / Bearer Token" class="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] font-mono text-slate-300 focus:border-purple-500 focus:outline-none" />
+              <button type="button" onclick="connectHttpMcp()" class="w-full py-1.5 px-3 bg-cyan-700 hover:bg-cyan-600 text-white text-xs font-bold rounded-lg transition">
+                🔗 Connect HTTP / SSE MCP Server
+              </button>
+            </div>
+
+            <!-- Pane 3: Import mcpServers JSON -->
+            <div id="mcp-pane-json" class="mcp-subpane hidden space-y-2">
+              <textarea id="mcp-json-input" rows="4" placeholder='{"mcpServers":{"playwright":{"command":"npx","args":["-y","@playwright/mcp@latest","--extension"],"env":{"PLAYWRIGHT_MCP_EXTENSION_TOKEN":"..."}}}}' class="w-full bg-slate-950 border border-slate-800 rounded-lg p-2 text-[10px] font-mono text-emerald-300 focus:border-purple-500 focus:outline-none"></textarea>
+              <button type="button" onclick="importMcpJson()" class="w-full py-1.5 px-3 bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold rounded-lg transition">
+                📥 Import &amp; Connect mcpServers JSON
+              </button>
+            </div>
+
+            <!-- Pane 4: Test Connected MCP Tool -->
+            <div id="mcp-pane-call" class="mcp-subpane hidden space-y-2">
+              <div class="grid grid-cols-2 gap-2">
+                <select id="mcp-call-server" onchange="populateMcpToolSelect()" class="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-[11px] font-mono text-slate-200 focus:border-purple-500 focus:outline-none"></select>
+                <select id="mcp-call-tool" class="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1.5 text-[11px] font-mono text-cyan-300 focus:border-purple-500 focus:outline-none"></select>
+              </div>
+              <textarea id="mcp-call-args" rows="2" class="w-full bg-slate-950 border border-slate-800 rounded-lg p-2 text-[11px] font-mono text-slate-200 focus:border-purple-500 focus:outline-none">{}</textarea>
+              <button type="button" onclick="callConnectedMcpTool()" class="w-full py-1.5 px-3 bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold rounded-lg transition">
+                ▶ Execute Connected MCP Tool
+              </button>
+            </div>
+
+            <!-- Connected External Servers & Tools -->
+            <div id="mcp-connected-list" class="space-y-1.5 text-[11px] font-mono">
+              <div class="text-slate-500">Checking external MCP connections...</div>
+            </div>
+
+            <!-- MCP Bridge Output -->
+            <pre id="mcp-bridge-output" class="hidden max-h-40 overflow-y-auto bg-black/85 border border-slate-800 rounded-lg p-2 text-[10px] font-mono text-slate-300 whitespace-pre-wrap break-all"></pre>
+
+            <!-- Native Local MCP Server Info -->
+            <div class="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2 text-[10px] font-mono text-slate-400">
+              <div class="truncate">
+                Native MCP: <span class="text-purple-300">/sse</span> • <span class="text-purple-300">/mcp</span> (<span class="text-emerald-400">37+ Tools</span>)
+              </div>
+              <button type="button" onclick="testDirectMcpConnection()" class="text-purple-300 hover:text-purple-200 underline shrink-0">Verify Direct</button>
             </div>
           </div>
 
@@ -564,6 +760,38 @@
             <div id="lab-dna-out" class="text-[11px] font-mono text-slate-400 truncate">Result ready...</div>
           </div>
 
+          <!-- 7. Wireshark TShark Deep PCAP Dissector (Full Width) -->
+          <div class="md:col-span-3 p-4 bg-slate-900/90 rounded-xl border border-cyan-800/50 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="text-sm font-bold text-cyan-300">🦈 Wireshark TShark PCAP Dissector</span>
+                <span id="lab-tshark-ver" class="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-950 text-cyan-400 border border-cyan-800">TShark Ready</span>
+              </div>
+              <span class="text-[10px] font-mono text-slate-500">Tool #08b • Deep Packet Dissection, Streams, HTTP Objects, DNS/ICMP/USB HID</span>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 text-xs font-mono">
+              <input id="lab-pcap-path" type="text" value="challenges/apex_gauntlet/artifacts/apex_traffic.pcap" placeholder="Local path (.pcap/.pcapng) or HTTP URL..." class="md:col-span-5 bg-slate-950 border border-slate-800 rounded-lg p-2 text-slate-200" />
+              <input id="lab-pcap-filter" type="text" placeholder="Optional Wireshark filter (-Y), e.g. http or dns or tcp.port==80" class="md:col-span-3 bg-slate-950 border border-slate-800 rounded-lg p-2 text-slate-200" />
+              <select id="lab-pcap-action" class="md:col-span-2 bg-slate-950 border border-slate-800 rounded-lg p-2 text-slate-200">
+                <option value="analyze">Full Dissect</option>
+                <option value="filter">Display Filter (-Y)</option>
+                <option value="follow_stream">Follow TCP Stream 0</option>
+                <option value="export_objects">Export HTTP Objects</option>
+              </select>
+              <button type="button" onclick="runLabTShark()" class="md:col-span-2 py-2 px-3 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-bold rounded-lg transition">Analyze PCAP</button>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-3 text-xs font-mono">
+              <label class="text-slate-400">Or upload .pcap / .pcapng file:</label>
+              <input id="lab-pcap-file" type="file" accept=".pcap,.pcapng,.cap" onchange="uploadAndAnalyzePcap()" class="text-xs text-slate-300 file:mr-3 file:py-1 file:px-3 file:rounded-lg file:border file:border-cyan-800 file:bg-cyan-950 file:text-cyan-300 hover:file:bg-cyan-900" />
+            </div>
+
+            <div id="lab-tshark-out" class="bg-black/80 border border-slate-800 rounded-lg p-3 text-[11px] font-mono text-slate-300 max-h-72 overflow-y-auto whitespace-pre-wrap">
+              Select a local PCAP, URL, or upload a capture to run TShark protocol dissection, HTTP object carving, DNS/ICMP exfiltration analysis, and USB HID decoding...
+            </div>
+          </div>
+
         </div>
       </div>
 
@@ -649,7 +877,7 @@
       }
     }
 
-    function startNewSession() {
+    async function startNewSession() {
       currentSessionId = 'sess_' + Math.random().toString(36).substring(2, 9);
       document.getElementById('session-badge').textContent = currentSessionId;
       document.getElementById('trace-container').innerHTML = '<div class="text-xs text-slate-500 p-8 text-center font-mono">Fresh session initialized.</div>';
@@ -663,6 +891,261 @@
       currentMissionReportMd = '';
       document.getElementById('exploit-code-editor').value = '';
       resetFsmSteps();
+      try {
+        await fetch('/api/browser/reset', { method: 'POST' });
+      } catch (e) {}
+    }
+
+    function escapeHtml(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function switchIntelTab(tabId) {
+      document.querySelectorAll('.intel-tab-content').forEach(el => el.classList.add('hidden'));
+      document.querySelectorAll('.intel-tab-btn').forEach(b => {
+        b.className = 'intel-tab-btn px-3 py-1.5 rounded-lg bg-slate-900 text-slate-400 border border-slate-800 hover:text-white';
+      });
+      const target = document.getElementById(tabId);
+      if (target) target.classList.remove('hidden');
+      const btn = document.getElementById('btn-' + tabId);
+      if (btn) btn.className = 'intel-tab-btn px-3 py-1.5 rounded-lg bg-cyan-950 text-cyan-300 border border-cyan-700 font-bold';
+    }
+
+    function renderWebIntelPanel(intel) {
+      if (!intel || intel.status === 'empty') return;
+      const panel = document.getElementById('devtools-recon-panel');
+      if (panel) panel.classList.remove('hidden');
+
+      const st = intel.stats || {};
+      const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+      setTxt('recon-summary-badge', `${st.scripts_count || 0} scripts | ${st.total_js_lines || 0} JS lines indexed`);
+      setTxt('stat-intel-scripts', `${st.first_party_scripts || 0} app / ${st.vendor_scripts || 0} cdn`);
+      setTxt('stat-intel-lines', String(st.total_js_lines || 0));
+      setTxt('stat-intel-chunks', String(st.total_chunks || 0));
+      setTxt('stat-intel-graph', `${st.graph_nodes || 0} / ${st.graph_edges || 0}`);
+      setTxt('stat-intel-endpoints', String(st.endpoints_count || 0));
+      setTxt('stat-intel-secrets', String(st.secrets_count || 0));
+      setTxt('stat-intel-buttons', `${st.buttons_count || 0} (${st.enabled_buttons_count || 0})`);
+
+      // 1. Endpoints
+      const epList = document.getElementById('recon-endpoints-list');
+      if (epList) {
+        const eps = intel.endpoints || [];
+        epList.innerHTML = eps.length ? eps.map(ep => {
+          const epStr = typeof ep === 'string' ? ep : ep.endpoint;
+          const srcInfo = typeof ep === 'object' ? `${ep.source || ''}:${ep.line || 1}` : '';
+          return `<div class="px-2 py-1 rounded bg-cyan-950/60 border border-cyan-900/70 text-cyan-300">
+            <div class="truncate font-semibold">${escapeHtml(epStr)}</div>
+            ${srcInfo ? `<div class="text-[10px] text-slate-500 truncate">${escapeHtml(srcInfo)}</div>` : ''}
+          </div>`;
+        }).join('') : '<span class="text-slate-600">None extracted yet</span>';
+      }
+
+      // 2. Secrets / API Keys
+      const tokList = document.getElementById('recon-tokens-list');
+      if (tokList) {
+        const secs = intel.secrets || [];
+        tokList.innerHTML = secs.length ? secs.map(s => {
+          const val = typeof s === 'string' ? s : s.value;
+          const kind = typeof s === 'object' ? (s.kind || 'secret') : 'token';
+          const srcInfo = typeof s === 'object' ? `${s.source || ''}:${s.line || 1}` : '';
+          return `<div class="px-2 py-1 rounded bg-rose-950/50 border border-rose-900/70 text-rose-200">
+            <div class="flex items-center justify-between gap-1">
+              <span class="text-[10px] uppercase text-rose-400 font-bold">${escapeHtml(kind)}</span>
+              <span class="text-[10px] text-slate-500 truncate">${escapeHtml(srcInfo)}</span>
+            </div>
+            <div class="truncate text-emerald-300 select-all">${escapeHtml(val)}</div>
+          </div>`;
+        }).join('') : '<span class="text-slate-600">None extracted yet</span>';
+      }
+
+      // 3. HTML Comments & Storage
+      const comList = document.getElementById('recon-comments-list');
+      if (comList) {
+        const items = [];
+        (intel.html_comments || []).forEach(c => items.push({tag: 'HTML Comment', val: c}));
+        const ls = (intel.storage_keys || {}).localStorage || {};
+        Object.keys(ls).forEach(k => items.push({tag: `localStorage.${k}`, val: ls[k]}));
+        const wg = intel.window_globals || {};
+        Object.keys(wg).forEach(k => items.push({tag: `window.${k}`, val: wg[k]}));
+        comList.innerHTML = items.length ? items.map(it =>
+          `<div class="px-2 py-1 rounded bg-violet-950/50 border border-violet-900/70 text-violet-200">
+            <div class="text-[10px] text-violet-400 font-bold">${escapeHtml(it.tag)}</div>
+            <div class="break-all text-slate-300">${escapeHtml(it.val)}</div>
+          </div>`
+        ).join('') : '<span class="text-slate-600">No HTML comments or custom globals</span>';
+      }
+
+      // 4. Scripts list
+      const scList = document.getElementById('intel-scripts-list');
+      if (scList) {
+        const scripts = intel.scripts || [];
+        scList.innerHTML = scripts.length ? scripts.map(sc => {
+          const badge = sc.is_vendor
+            ? '<span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 text-[9px]">Vendor CDN</span>'
+            : '<span class="px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800 text-[9px]">First-Party</span>';
+          return `<div class="p-2 rounded bg-slate-900 border border-slate-800 space-y-1">
+            <div class="flex items-center justify-between gap-2">${badge}<span class="text-[10px] text-slate-400">${sc.lines} lines • ${sc.size_kb} KB</span></div>
+            <div class="text-cyan-300 truncate" title="${escapeHtml(sc.url)}">${escapeHtml(sc.url)}</div>
+          </div>`;
+        }).join('') : '<span class="text-slate-600">No scripts indexed</span>';
+      }
+
+      // 5. UI Controls (Buttons + Inputs/Forms)
+      const btnList = document.getElementById('intel-buttons-list');
+      if (btnList) {
+        const btns = intel.buttons || [];
+        btnList.innerHTML = btns.length ? btns.map(b => {
+          const isDis = !!b.disabled;
+          const statusBadge = isDis
+            ? '<span class="px-1.5 py-0.5 rounded bg-rose-950 text-rose-300 border border-rose-800 text-[9px]">Disabled</span>'
+            : '<span class="px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800 text-[9px]">Enabled</span>';
+          const safeSelAttr = escapeHtml(b.selector || '');
+          return `<div class="p-2 rounded bg-slate-900 border border-slate-800 flex items-center justify-between gap-2">
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5">${statusBadge}<span class="text-cyan-300 font-bold truncate">${escapeHtml(b.selector)}</span></div>
+              <div class="text-slate-400 truncate">${escapeHtml(b.text || '(no text)')}</div>
+            </div>
+            <button type="button" data-selector="${safeSelAttr}" onclick="clickControlInBrowser(this.dataset.selector)" class="px-2.5 py-1 bg-cyan-950 hover:bg-cyan-800 border border-cyan-700 text-cyan-200 rounded text-[10px] font-bold shrink-0">Click in Browser</button>
+          </div>`;
+        }).join('') : '<span class="text-slate-600">No buttons found</span>';
+      }
+
+      const inpList = document.getElementById('intel-inputs-list');
+      if (inpList) {
+        const inputs = intel.inputs || [];
+        const forms = intel.forms || [];
+        const rows = [];
+        forms.forEach(f => rows.push(`<div class="p-2 rounded bg-amber-950/40 border border-amber-900/70 text-amber-200"><span class="font-bold">FORM [${escapeHtml(f.method)}]</span> ${escapeHtml(f.id)} -> ${escapeHtml(f.action || '(self)')}</div>`));
+        inputs.forEach(i => rows.push(`<div class="p-2 rounded bg-slate-900 border border-slate-800 text-slate-300"><span class="text-cyan-300 font-bold">${escapeHtml(i.selector)}</span> (${escapeHtml(i.type || i.tag)}) ${i.disabled ? '<span class="text-rose-400">[disabled]</span>' : ''} ${i.placeholder ? `- ${escapeHtml(i.placeholder)}` : ''}</div>`));
+        inpList.innerHTML = rows.length ? rows.join('') : '<span class="text-slate-600">No inputs or forms</span>';
+      }
+
+      // 6. Graph Edges, Network Events, Console
+      const edgeList = document.getElementById('intel-graph-edges-list');
+      if (edgeList) {
+        const edges = intel.graph_edges || [];
+        edgeList.innerHTML = edges.length ? edges.map(e =>
+          `<div class="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300 break-all">
+            <span class="text-cyan-300">${escapeHtml(e.source)}</span>
+            <span class="text-amber-400"> --[${escapeHtml(e.relation)}]--> </span>
+            <span class="text-emerald-300">${escapeHtml(e.target)}</span>
+            ${e.evidence ? `<span class="text-slate-500"> (${escapeHtml(e.evidence)})</span>` : ''}
+          </div>`
+        ).join('') : '<span class="text-slate-600">No graph edges yet</span>';
+      }
+
+      const netList = document.getElementById('intel-network-list');
+      if (netList) {
+        const nets = (intel.network_events || []).slice().reverse();
+        netList.innerHTML = nets.length ? nets.map(n =>
+          `<div class="px-2 py-1 rounded bg-slate-900 border border-slate-800">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-cyan-300 font-bold">${escapeHtml(n.method)} ${escapeHtml(String(n.status))}</span>
+              <span class="text-slate-500 text-[10px]">${escapeHtml(n.resource_type || '')}</span>
+            </div>
+            <div class="truncate text-slate-300">${escapeHtml(n.url)}</div>
+            ${n.body_preview ? `<div class="text-[10px] text-emerald-300 truncate mt-0.5">${escapeHtml(n.body_preview)}</div>` : ''}
+          </div>`
+        ).join('') : '<span class="text-slate-600">No XHR/fetch requests captured</span>';
+      }
+
+      const conList = document.getElementById('recon-console-list');
+      if (conList) {
+        const logs = intel.console_logs || [];
+        conList.innerHTML = logs.length ? logs.map(m =>
+          `<div class="px-2 py-1 rounded bg-violet-950/60 border border-violet-900 text-violet-200 break-all">${escapeHtml(m)}</div>`
+        ).join('') : '<span class="text-slate-600">No console logs</span>';
+      }
+    }
+
+    async function fetchWebIntelSummary(targetUrl) {
+      try {
+        const qs = targetUrl ? `?target_url=${encodeURIComponent(targetUrl)}` : '';
+        const res = await fetch('/api/web-intel/summary' + qs);
+        const data = await res.json();
+        if (data && data.status === 'success') {
+          renderWebIntelPanel(data);
+        }
+      } catch (e) {}
+    }
+
+    async function searchLocalWebIndex() {
+      const inp = document.getElementById('intel-search-input');
+      const box = document.getElementById('intel-search-results');
+      if (!inp || !box) return;
+      const q = inp.value.trim();
+      if (!q) return;
+      box.innerHTML = '<div class="text-cyan-400 animate-pulse">Searching local JS vector index...</div>';
+      try {
+        const res = await fetch('/api/web-intel/search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: q, top_k: 5, first_party_only: false })
+        });
+        const data = await res.json();
+        const hits = data.results || [];
+        if (!hits.length) {
+          box.innerHTML = '<div class="text-slate-500">No matching code chunks found in local index.</div>';
+          return;
+        }
+        box.innerHTML = hits.map(h => `
+          <div class="p-2 rounded bg-slate-900 border border-cyan-900/60 space-y-1">
+            <div class="flex items-center justify-between gap-2 text-[10px]">
+              <span class="text-cyan-300 font-bold truncate">#${h.rank} ${escapeHtml(h.source)} (${escapeHtml(h.line_range)})</span>
+              <span class="text-emerald-400 shrink-0">score: ${escapeHtml(String(h.score))}</span>
+            </div>
+            ${(h.matched_entities && h.matched_entities.length) ? `<div class="text-[10px] text-amber-300 truncate">${escapeHtml(h.matched_entities.join(', '))}</div>` : ''}
+            <pre class="bg-black/80 p-2 rounded text-[10px] text-slate-200 overflow-x-auto whitespace-pre-wrap">${escapeHtml(h.snippet)}</pre>
+          </div>
+        `).join('');
+      } catch (err) {
+        box.innerHTML = `<div class="text-rose-400">Search error: ${escapeHtml(err.message)}</div>`;
+      }
+    }
+
+    async function exploreTargetUI() {
+      const btn = document.getElementById('btn-explore-ui');
+      const prompt = document.getElementById('challenge-prompt').value.trim();
+      const match = prompt.match(/https?:\/\/[^\s"'>]+/);
+      const url = match ? match[0].replace(/[.,;)]+$/, '') : null;
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/web-intel/interact', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'click_and_explore', url: url, max_clicks: 4 })
+        });
+        const data = await res.json();
+        if (data.screenshot_url) {
+          const img = document.getElementById('browser-proof-img');
+          if (img) { img.src = data.screenshot_url; img.style.display = 'block'; }
+        }
+        if (data.intel) renderWebIntelPanel(data.intel);
+      } catch (e) {}
+      if (btn) btn.disabled = false;
+    }
+
+    async function clickControlInBrowser(selector) {
+      if (!selector) return;
+      try {
+        const res = await fetch('/api/web-intel/interact', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'click', selector: selector })
+        });
+        const data = await res.json();
+        if (data.screenshot_url) {
+          const img = document.getElementById('browser-proof-img');
+          if (img) { img.src = data.screenshot_url; img.style.display = 'block'; }
+        }
+        if (data.intel) renderWebIntelPanel(data.intel);
+      } catch (e) {}
     }
 
     function resetFsmSteps() {
@@ -712,6 +1195,10 @@
           body: JSON.stringify({ url: targetUrl })
         });
         const data = await res.json();
+        const backendBadge = document.getElementById('screenshot-backend-badge');
+        if (backendBadge && data.browser_backend) {
+          backendBadge.textContent = `Backend: ${data.browser_backend}` + (data.fallback_reason ? ' (fallback)' : '');
+        }
         if (data.status === 'success') {
           const freshUrl = `/docs-files/images/playwright_proof.png?t=${Date.now()}`;
           img.src = freshUrl;
@@ -719,8 +1206,12 @@
           if (placeholder) placeholder.classList.add('hidden');
           if (fullLink) fullLink.href = freshUrl;
           if (badge) badge.textContent = data.title ? `${data.title.slice(0, 25)}...` : targetUrl;
+          if (data.intel) renderWebIntelPanel(data.intel);
+          if ((data.console_messages && data.console_messages.length) || (data.network_requests && data.network_requests.length)) {
+            renderDevToolsTelemetry(data.console_messages, data.network_requests);
+          }
         } else {
-          if (badge) badge.textContent = 'Capture failed';
+          if (badge) badge.textContent = data.message ? data.message.slice(0, 32) : 'Capture failed';
         }
       } catch (err) {
         if (badge) badge.textContent = 'Capture error';
@@ -752,9 +1243,6 @@
         alert('Please enter a target URL or challenge description.');
         return;
       }
-
-      // Proactively capture target website screenshot immediately
-      captureCurrentUrlScreenshot();
 
       const btn = document.getElementById('solve-btn');
       const spinner = document.getElementById('solve-spinner');
@@ -817,38 +1305,12 @@
                       if (placeholder) placeholder.classList.add('hidden');
                     }
                     if (badge && ev.url) badge.textContent = ev.url;
+                  } else if (ev.type === 'web_intel_ready' && ev.intel) {
+                    renderWebIntelPanel(ev.intel);
                   } else if (ev.type === 'tool_call' && ev.item) {
                     liveTraces.push(ev.item);
                     document.getElementById('trace-count').textContent = `${liveTraces.length} tool calls`;
                     renderTraceList(liveTraces);
-
-                    // Dynamic DevTools Recon Extraction
-                    try {
-                      const outData = typeof ev.item.output === 'object' ? ev.item.output : JSON.parse(ev.item.output);
-                      if (outData && (outData.discovered_endpoints || outData.discovered_tokens_secrets)) {
-                        const reconPanel = document.getElementById('devtools-recon-panel');
-                        if (reconPanel) reconPanel.classList.remove('hidden');
-
-                        const epList = document.getElementById('recon-endpoints-list');
-                        if (epList && outData.discovered_endpoints && outData.discovered_endpoints.length) {
-                          epList.innerHTML = outData.discovered_endpoints.map(ep => `<div class="px-2 py-0.5 rounded bg-cyan-950/70 border border-cyan-800 text-cyan-300 truncate">${ep}</div>`).join('');
-                          document.getElementById('recon-summary-badge').textContent = `${outData.discovered_endpoints.length} endpoints mapped`;
-                        }
-
-                        const tokList = document.getElementById('recon-tokens-list');
-                        if (tokList && outData.discovered_tokens_secrets && outData.discovered_tokens_secrets.length) {
-                          tokList.innerHTML = outData.discovered_tokens_secrets.map(t => `<div class="px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-800 text-emerald-300 truncate">${t}</div>`).join('');
-                        }
-
-                        const conList = document.getElementById('recon-console-list');
-                        if (conList) {
-                          const allLogs = [...(outData.devtools_console || []), ...(outData.html_comments || []).map(c => `[HTML Comment] ${c}`)];
-                          if (allLogs.length) {
-                            conList.innerHTML = allLogs.map(m => `<div class="px-2 py-0.5 rounded bg-violet-950/70 border border-violet-800 text-violet-300 truncate">${m}</div>`).join('');
-                          }
-                        }
-                      }
-                    } catch (e) {}
 
                     // Dynamic FSM stepper updates based on tool names
                     const tName = ev.item.tool || '';
@@ -966,15 +1428,15 @@
         <div class="p-3 bg-slate-900/90 rounded-xl border border-slate-800 text-xs font-mono space-y-1">
           <div class="flex items-center justify-between text-cyan-400">
             <span class="font-bold flex items-center gap-1.5">
-              <span>🔧</span> Tool #${idx+1}: ${t.tool}
+              <span>🔧</span> Tool #${idx+1}: ${escapeHtml(t.tool)}
             </span>
-            <span class="text-[10px] text-slate-500">Turn ${t.turn || idx+1}</span>
+            <span class="text-[10px] text-slate-500">Turn ${escapeHtml(String(t.turn || idx+1))}</span>
           </div>
           <div class="text-[11px] text-slate-400 bg-black/60 p-2 rounded truncate">
-            ${JSON.stringify(t.args || {})}
+            ${escapeHtml(JSON.stringify(t.args || {}))}
           </div>
-          <div class="text-[11px] text-emerald-400 bg-black/60 p-2 rounded max-h-24 overflow-y-auto">
-            ${(typeof t.output === 'string' ? t.output : JSON.stringify(t.output)) || 'Output received'}
+          <div class="text-[11px] text-emerald-400 bg-black/60 p-2 rounded max-h-24 overflow-y-auto whitespace-pre-wrap">
+            ${escapeHtml((typeof t.output === 'string' ? t.output : JSON.stringify(t.output)) || 'Output received')}
           </div>
         </div>
       `).reverse().join('');
@@ -1113,6 +1575,93 @@
       } catch (err) { out.textContent = err.message; }
     }
 
+    function renderTSharkResult(d) {
+      const out = document.getElementById('lab-tshark-out');
+      if (!out) return;
+      if (d.error) {
+        out.innerHTML = `<span class="text-rose-400">Error: ${escapeHtml(d.error)}</span>`;
+        return;
+      }
+      if (d.tshark_version) {
+        const badge = document.getElementById('lab-tshark-ver');
+        if (badge) badge.textContent = d.tshark_version.slice(0, 32);
+      }
+      if (d.action === 'follow_stream') {
+        out.innerHTML = `<div class="text-cyan-300 font-bold mb-1">Stream #${escapeHtml(String(d.stream_index))} (${escapeHtml(d.protocol)}) | Flags: ${escapeHtml(JSON.stringify(d.flags_found || []))} | Secrets: ${escapeHtml(JSON.stringify(d.secrets_found || []))}</div><pre class="text-emerald-300 whitespace-pre-wrap">${escapeHtml(d.stream_text || '')}</pre>`;
+        return;
+      }
+      if (d.action === 'filter') {
+        out.innerHTML = `<div class="text-cyan-300 font-bold mb-1">Filter "${escapeHtml(d.display_filter || '')}" matched ${escapeHtml(String(d.matched_count || 0))} packets</div><pre class="text-slate-300 whitespace-pre-wrap">${escapeHtml(JSON.stringify(d.packets || [], null, 2))}</pre>`;
+        return;
+      }
+      if (d.action === 'export_objects') {
+        out.innerHTML = `<div class="text-cyan-300 font-bold mb-1">Exported ${escapeHtml(String(d.exported_count || 0))} ${escapeHtml(d.protocol)} objects</div><pre class="text-emerald-300 whitespace-pre-wrap">${escapeHtml(JSON.stringify(d.objects || [], null, 2))}</pre>`;
+        return;
+      }
+
+      const protos = (d.protocol_hierarchy || []).map(p => `${p.protocol} (${p.frames} frames)`).join(' -> ');
+      const flagsHtml = (d.flags_found && d.flags_found.length) ? `<div class="text-emerald-400 font-bold">FLAGS CAPTURED: ${escapeHtml(d.flags_found.join(', '))}</div>` : '';
+      const secsHtml = (d.secrets_found && d.secrets_found.length) ? `<div class="text-amber-300 font-bold">SECRETS / CREDENTIALS: ${escapeHtml(d.secrets_found.map(s => `${s.kind}: ${s.value}`).join(' | '))}</div>` : '';
+      const usbHtml = d.usb_keystrokes_decoded ? `<div class="text-cyan-300">USB HID Keystrokes: ${escapeHtml(d.usb_keystrokes_decoded)}</div>` : '';
+      const dnsHtml = (d.dns && d.dns.decoded_payload) ? `<div class="text-violet-300">DNS Decoded Payload: ${escapeHtml(d.dns.decoded_payload)}</div>` : '';
+
+      out.innerHTML = `
+        <div class="space-y-1.5">
+          <div class="text-cyan-300 font-bold">${escapeHtml(d.filename || d.file_path || 'PCAP')} • ${escapeHtml(String(d.total_packets || 0))} packets • ${escapeHtml(String(d.elapsed_seconds || 0))}s</div>
+          <div class="text-slate-400">Protocols: ${escapeHtml(protos || 'N/A')}</div>
+          ${flagsHtml}${secsHtml}${usbHtml}${dnsHtml}
+          <div class="text-slate-400 pt-1">Streams (${(d.streams || []).length}) &amp; Exported Objects (${(d.exported_objects || []).length}):</div>
+          <pre class="text-slate-200 bg-slate-950 p-2 rounded border border-slate-800 whitespace-pre-wrap">${escapeHtml(JSON.stringify({streams: d.streams, exported_objects: d.exported_objects, http_requests: d.http_requests, dns_queries: (d.dns || {}).queries}, null, 2))}</pre>
+        </div>
+      `;
+    }
+
+    async function runLabTShark() {
+      const target = document.getElementById('lab-pcap-path').value.trim();
+      const df = document.getElementById('lab-pcap-filter').value.trim();
+      const action = document.getElementById('lab-pcap-action').value;
+      const out = document.getElementById('lab-tshark-out');
+      out.textContent = 'Running Wireshark TShark dissection...';
+      const isUrl = /^https?:\/\//i.test(target);
+      try {
+        const res = await fetch('/api/pcap/analyze', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: action,
+            file_path: isUrl ? null : target,
+            url: isUrl ? target : null,
+            display_filter: df || null,
+            protocol: action === 'export_objects' ? 'http' : 'tcp',
+            stream_index: 0
+          })
+        });
+        const d = await res.json();
+        renderTSharkResult(d);
+      } catch (err) {
+        out.textContent = 'TShark error: ' + err.message;
+      }
+    }
+
+    async function uploadAndAnalyzePcap() {
+      const fileInput = document.getElementById('lab-pcap-file');
+      const out = document.getElementById('lab-tshark-out');
+      if (!fileInput || !fileInput.files || !fileInput.files.length) return;
+      const form = new FormData();
+      form.append('file', fileInput.files[0]);
+      out.textContent = 'Uploading & dissecting PCAP with TShark...';
+      try {
+        const upRes = await fetch('/api/upload', { method: 'POST', body: form });
+        const upData = await upRes.json();
+        if (upData.file_path) {
+          document.getElementById('lab-pcap-path').value = upData.file_path;
+          await runLabTShark();
+        }
+      } catch (err) {
+        out.textContent = 'Upload/dissect error: ' + err.message;
+      }
+    }
+
     async function fetchReportsList() {
       const grid = document.getElementById('reports-grid');
       if (!grid) return;
@@ -1158,20 +1707,368 @@
       }
     }
 
+    let mcpToolsCatalog = {};
+
+    function switchMcpPaneTab(paneId) {
+      document.querySelectorAll('.mcp-subpane').forEach(el => el.classList.add('hidden'));
+      document.querySelectorAll('.mcp-subtab-btn').forEach(b => {
+        b.className = 'mcp-subtab-btn px-2.5 py-1 rounded bg-slate-900 text-slate-400 border border-slate-800 hover:text-white';
+      });
+      const target = document.getElementById(paneId);
+      if (target) target.classList.remove('hidden');
+      const btnMap = {
+        'mcp-pane-pw': 'mcp-btn-pw',
+        'mcp-pane-http': 'mcp-btn-http',
+        'mcp-pane-json': 'mcp-btn-json',
+        'mcp-pane-call': 'mcp-btn-call'
+      };
+      const activeBtn = document.getElementById(btnMap[paneId]);
+      if (activeBtn) {
+        activeBtn.className = 'mcp-subtab-btn px-2.5 py-1 rounded bg-purple-950 text-purple-200 border border-purple-700 font-semibold';
+      }
+    }
+
+    function setMcpBridgeOutput(payload, isError = false) {
+      const box = document.getElementById('mcp-bridge-output');
+      if (!box) return;
+      box.classList.remove('hidden', 'text-rose-300', 'text-emerald-300', 'text-slate-300');
+      box.classList.add(isError ? 'text-rose-300' : 'text-emerald-300');
+      box.textContent = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
+    }
+
+    function renderDevToolsTelemetry(consoleMsgs, netReqs) {
+      const panel = document.getElementById('devtools-recon-panel');
+      if (panel) panel.classList.remove('hidden');
+      if (Array.isArray(consoleMsgs) && consoleMsgs.length) {
+        const conList = document.getElementById('recon-console-list');
+        if (conList) {
+          conList.innerHTML = consoleMsgs.map(m =>
+            `<div class="px-2 py-1 rounded bg-violet-950/60 border border-violet-900 text-violet-200 break-all">${escapeHtml(typeof m === 'string' ? m : JSON.stringify(m))}</div>`
+          ).join('');
+        }
+      }
+      if (Array.isArray(netReqs) && netReqs.length) {
+        const netList = document.getElementById('intel-network-list');
+        if (netList) {
+          netList.innerHTML = netReqs.slice().reverse().map(n =>
+            `<div class="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-slate-300 break-all">${escapeHtml(typeof n === 'string' ? n : JSON.stringify(n))}</div>`
+          ).join('');
+        }
+      }
+    }
+
+    function selectToolForTest(serverName, toolName) {
+      switchMcpPaneTab('mcp-pane-call');
+      const srvSel = document.getElementById('mcp-call-server');
+      const toolSel = document.getElementById('mcp-call-tool');
+      const argsBox = document.getElementById('mcp-call-args');
+      if (srvSel) {
+        srvSel.value = serverName;
+        populateMcpToolSelect();
+      }
+      if (toolSel) toolSel.value = toolName;
+      if (argsBox) {
+        const defaults = {
+          'browser_navigate': { url: 'http://127.0.0.1:8099/' },
+          'browser_console_messages': { level: 'debug' },
+          'browser_network_requests': { static: false },
+          'browser_evaluate': { function: '() => ({ title: document.title, href: location.href })' },
+          'browser_take_screenshot': { scale: 'css' },
+          'browser_tabs': { action: 'list' }
+        };
+        argsBox.value = JSON.stringify(defaults[toolName] || {}, null, 2);
+      }
+    }
+
+    function populateMcpToolSelect() {
+      const srvSel = document.getElementById('mcp-call-server');
+      const toolSel = document.getElementById('mcp-call-tool');
+      if (!srvSel || !toolSel) return;
+      const srv = srvSel.value;
+      const rawEntry = mcpToolsCatalog[srv];
+      const tools = Array.isArray(rawEntry) ? rawEntry : (rawEntry?.tools || []);
+      toolSel.innerHTML = tools.length
+        ? tools.map(t => {
+            const name = typeof t === 'string' ? t : t.name;
+            return `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`;
+          }).join('')
+        : '<option value="">(no tools discovered)</option>';
+    }
+
+    function renderConnectedMcpState(data) {
+      const cfg = (data && (data.playwright_mcp_config || (data.external_mcp && data.external_mcp.playwright_mcp_config))) || {};
+      const connectedRaw = (data && (data.connected_servers || (data.external_mcp && data.external_mcp.connected_servers))) || {};
+      const toolsPayload = (data && data.tools && data.tools.servers) ? data.tools.servers : {};
+      const entries = Array.isArray(connectedRaw)
+        ? connectedRaw.map(item => [item.name || 'mcp', item])
+        : Object.entries(connectedRaw);
+
+      mcpToolsCatalog = {};
+      entries.forEach(([name, info]) => {
+        const tp = toolsPayload[name];
+        const tList = Array.isArray(tp) ? tp : (tp?.tools || info?.tools || []);
+        mcpToolsCatalog[name] = tList;
+      });
+      Object.entries(toolsPayload).forEach(([name, tp]) => {
+        if (!mcpToolsCatalog[name]) {
+          mcpToolsCatalog[name] = Array.isArray(tp) ? tp : (tp?.tools || []);
+        }
+      });
+
+      // Pre-fill Playwright token & preferences cleanly when input is not focused
+      const tokenInp = document.getElementById('mcp-pw-token');
+      if (tokenInp && document.activeElement !== tokenInp && cfg.token && !tokenInp.value) {
+        tokenInp.value = cfg.token;
+      }
+      const modeSel = document.getElementById('mcp-pw-mode');
+      if (modeSel && document.activeElement !== modeSel && cfg.mode) {
+        modeSel.value = cfg.mode;
+      }
+      const devChk = document.getElementById('mcp-pw-devtools');
+      if (devChk && cfg.caps !== undefined) devChk.checked = String(cfg.caps).includes('devtools');
+      const prefChk = document.getElementById('mcp-pw-prefer');
+      if (prefChk && cfg.prefer_browser_mcp !== undefined) prefChk.checked = !!cfg.prefer_browser_mcp;
+      const fbChk = document.getElementById('mcp-pw-fallback');
+      if (fbChk && cfg.fallback_to_local_chromium !== undefined) fbChk.checked = !!cfg.fallback_to_local_chromium;
+
+      const totalTools = entries.reduce((acc, [, info]) => acc + (info.tools_count || 0), 0);
+      const badge = document.getElementById('ext-mcp-badge');
+      if (badge) {
+        badge.textContent = entries.length ? `${entries.length} Connected • ${totalTools} Tools` : '0 Connected';
+        badge.className = entries.length
+          ? 'text-[10px] text-emerald-300 font-mono bg-emerald-950/70 px-2 py-0.5 rounded border border-emerald-700'
+          : 'text-[10px] text-amber-300 font-mono bg-amber-950/70 px-2 py-0.5 rounded border border-amber-800';
+      }
+
+      const browserModeEl = document.getElementById('stat-browser-mode');
+      if (browserModeEl) {
+        const pwSrv = entries.find(([n]) => n === 'playwright_browser');
+        if (pwSrv && cfg.prefer_browser_mcp !== false) {
+          browserModeEl.textContent = `MCP: ${pwSrv[1].mode || cfg.mode || 'extension'} (${pwSrv[1].tools_count || 0} tools)`;
+        } else {
+          browserModeEl.textContent = 'Local Chromium';
+        }
+      }
+
+      const listEl = document.getElementById('mcp-connected-list');
+      if (listEl) {
+        if (!entries.length) {
+          listEl.innerHTML = `<div class="p-2 rounded-lg bg-slate-950/80 border border-slate-800 text-slate-400">
+            No external MCP running yet. ${cfg.token ? 'Token detected from config — click <span class="text-purple-300 font-bold">Connect Browser MCP</span> above.' : 'Enter your Playwright Extension Token or custom MCP URL above.'}
+          </div>`;
+        } else {
+          listEl.innerHTML = entries.map(([name, info]) => {
+            const tools = Array.isArray(mcpToolsCatalog[name]) ? mcpToolsCatalog[name] : [];
+            const sampleChips = tools.slice(0, 8).map(t => {
+              const tName = typeof t === 'string' ? t : t.name;
+              return `<button type="button" onclick="selectToolForTest('${escapeHtml(name)}','${escapeHtml(tName)}')" class="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-purple-950 border border-slate-700 text-[10px] text-cyan-300 transition">${escapeHtml(tName)}</button>`;
+            }).join('');
+            return `
+              <div class="p-2.5 rounded-lg bg-slate-950/90 border border-purple-900/60 space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="truncate">
+                    <span class="text-emerald-400 font-bold">● ${escapeHtml(name)}</span>
+                    <span class="text-slate-400 text-[10px] ml-1">(${escapeHtml(info.transport || info.mode || 'mcp')} • ${escapeHtml(String(info.tools_count || tools.length))} tools)</span>
+                  </div>
+                  <button type="button" onclick="disconnectExternalMcp('${escapeHtml(name)}')" class="text-[10px] px-2 py-0.5 rounded bg-rose-950/70 hover:bg-rose-900 border border-rose-800 text-rose-300 shrink-0">Disconnect</button>
+                </div>
+                ${sampleChips ? `<div class="flex flex-wrap gap-1">${sampleChips}${tools.length > 8 ? `<span class="text-[10px] text-slate-500">+${tools.length - 8} more</span>` : ''}</div>` : ''}
+              </div>`;
+          }).join('');
+        }
+      }
+
+      const srvSel = document.getElementById('mcp-call-server');
+      if (srvSel) {
+        const prev = srvSel.value;
+        srvSel.innerHTML = entries.length
+          ? entries.map(([n]) => `<option value="${escapeHtml(n)}">${escapeHtml(n)}</option>`).join('')
+          : '<option value="">(no server connected)</option>';
+        if (prev && entries.some(([n]) => n === prev)) srvSel.value = prev;
+        populateMcpToolSelect();
+      }
+    }
+
+    async function loadMcpConnections() {
+      try {
+        const res = await fetch('/api/mcp/connections');
+        const data = await res.json();
+        renderConnectedMcpState(data);
+      } catch (e) {}
+    }
+
+    async function connectPlaywrightMcp() {
+      const btn = document.getElementById('btn-connect-pw-mcp');
+      const token = (document.getElementById('mcp-pw-token')?.value || '').trim();
+      const mode = document.getElementById('mcp-pw-mode')?.value || 'extension';
+      const enableDevtools = document.getElementById('mcp-pw-devtools')?.checked ?? true;
+      const preferMcp = document.getElementById('mcp-pw-prefer')?.checked ?? true;
+      const fallbackLocal = document.getElementById('mcp-pw-fallback')?.checked ?? true;
+      if (btn) btn.disabled = true;
+      setMcpBridgeOutput(`Connecting Playwright Browser MCP (${mode})...`);
+      try {
+        const res = await fetch('/api/mcp/connect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'playwright',
+            token: token || null,
+            mode: mode,
+            caps: enableDevtools ? 'devtools,vision' : 'vision',
+            prefer_browser_mcp: preferMcp,
+            fallback_to_local_chromium: fallbackLocal,
+            save_to_env: true
+          })
+        });
+        const data = await res.json();
+        if (data.status === 'success') {
+          renderConnectedMcpState(data);
+          const count = data.connection?.tools_count || 0;
+          setMcpBridgeOutput(`✅ Connected Playwright MCP (${mode}) with ${count} tools.\n${mode === 'extension' ? 'Tip: Ensure Chrome has Playwright MCP Bridge Extension open & approve tab connection when first navigating.' : ''}`);
+          refreshStatus();
+        } else {
+          setMcpBridgeOutput(`❌ Connection failed: ${data.error || JSON.stringify(data)}`, true);
+        }
+      } catch (e) {
+        setMcpBridgeOutput(`❌ Error: ${e.message}`, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function connectHttpMcp() {
+      const name = (document.getElementById('mcp-http-name')?.value || 'custom_mcp').trim();
+      const url = (document.getElementById('mcp-http-url')?.value || '').trim();
+      const apiKey = (document.getElementById('mcp-http-key')?.value || '').trim();
+      const transport = document.getElementById('mcp-http-transport')?.value || 'auto';
+      if (!url) { setMcpBridgeOutput('❌ Enter an HTTP/SSE MCP URL first.', true); return; }
+      setMcpBridgeOutput(`Connecting to HTTP/SSE MCP: ${url}...`);
+      try {
+        const res = await fetch('/api/mcp/connect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ type: 'http', name, url, api_key: apiKey, transport })
+        });
+        const data = await res.json();
+        if (data.status === 'success') {
+          renderConnectedMcpState(data);
+          setMcpBridgeOutput(`✅ Connected ${name} (${data.connection?.tools_count || 0} tools).`);
+          refreshStatus();
+        } else {
+          setMcpBridgeOutput(`❌ Failed: ${data.error || JSON.stringify(data)}`, true);
+        }
+      } catch (e) {
+        setMcpBridgeOutput(`❌ Error: ${e.message}`, true);
+      }
+    }
+
+    async function importMcpJson() {
+      const rawJson = (document.getElementById('mcp-json-input')?.value || '').trim();
+      if (!rawJson) { setMcpBridgeOutput('❌ Paste your mcpServers JSON configuration first.', true); return; }
+      setMcpBridgeOutput('Importing mcpServers JSON & spawning connections...');
+      try {
+        const res = await fetch('/api/mcp/connect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ type: 'json', raw_json: rawJson })
+        });
+        const data = await res.json();
+        if (data.status === 'success') {
+          renderConnectedMcpState(data);
+          setMcpBridgeOutput(data.connection);
+          refreshStatus();
+        } else {
+          setMcpBridgeOutput(`❌ Import failed: ${data.error || JSON.stringify(data)}`, true);
+        }
+      } catch (e) {
+        setMcpBridgeOutput(`❌ Error: ${e.message}`, true);
+      }
+    }
+
+    async function disconnectExternalMcp(name) {
+      try {
+        const res = await fetch('/api/mcp/disconnect', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name })
+        });
+        const data = await res.json();
+        renderConnectedMcpState(data);
+        setMcpBridgeOutput(`Disconnected MCP server: ${name}`);
+        refreshStatus();
+      } catch (e) {
+        setMcpBridgeOutput(`Disconnect error: ${e.message}`, true);
+      }
+    }
+
+    async function callConnectedMcpTool() {
+      const serverName = document.getElementById('mcp-call-server')?.value || '';
+      const toolName = document.getElementById('mcp-call-tool')?.value || '';
+      const rawArgs = document.getElementById('mcp-call-args')?.value || '{}';
+      if (!serverName || !toolName) {
+        setMcpBridgeOutput('❌ Select a connected server and tool first.', true);
+        return;
+      }
+      let parsedArgs = {};
+      try {
+        parsedArgs = JSON.parse(rawArgs);
+      } catch (e) {
+        setMcpBridgeOutput(`❌ Invalid JSON arguments: ${e.message}`, true);
+        return;
+      }
+      setMcpBridgeOutput(`Calling ${serverName}.${toolName}...`);
+      try {
+        const res = await fetch('/api/mcp/call', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ server_name: serverName, tool_name: toolName, arguments: parsedArgs })
+        });
+        const data = await res.json();
+        setMcpBridgeOutput(data, data.status !== 'success');
+      } catch (e) {
+        setMcpBridgeOutput(`❌ Tool call failed: ${e.message}`, true);
+      }
+    }
+
+    async function runDevToolsInspect() {
+      const prompt = document.getElementById('challenge-prompt')?.value.trim() || '';
+      const match = prompt.match(/https?:\/\/[^\s"'>]+/);
+      const url = match ? match[0].replace(/[.,;)]+$/, '') : null;
+      setMcpBridgeOutput(`Running Browser DevTools Inspect${url ? ' on ' + url : ''}...`);
+      try {
+        const res = await fetch('/api/browser/probe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'devtools_inspect', url })
+        });
+        const d = await res.json();
+        setMcpBridgeOutput(d, d.status === 'error');
+        renderDevToolsTelemetry(d.console_messages, d.network_requests);
+        fetchWebIntelSummary(url);
+      } catch (e) {
+        setMcpBridgeOutput(`❌ DevTools inspect failed: ${e.message}`, true);
+      }
+    }
+
     async function refreshStatus() {
       try {
         const res = await fetch('/api/mcp/status');
         const d = await res.json();
         const statMcp = document.getElementById('stat-mcp');
         if (statMcp) {
-          statMcp.textContent = d.is_local ? 'Active (Local :3000)' : 'Active (Direct /sse)';
+          const extCount = d.external_mcp?.connected_count || 0;
+          const base = d.is_local ? 'Active (Local :3000)' : 'Active (Direct /sse)';
+          statMcp.textContent = extCount > 0 ? `${base} + ${extCount} Ext` : base;
         }
+        renderConnectedMcpState(d);
       } catch (e) {}
+      loadMcpConnections();
     }
 
     window.addEventListener('DOMContentLoaded', () => {
       document.getElementById('session-badge').textContent = currentSessionId;
       refreshStatus();
+      fetchWebIntelSummary();
 
       const promptInput = document.getElementById('challenge-prompt');
       let typingTimer = null;
